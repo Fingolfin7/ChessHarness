@@ -26,7 +26,6 @@ def test_default_game_config_is_standard_v1() -> None:
         ("board_input", "image"),
         ("show_legal_moves", False),
         ("max_retries", 4),
-        ("max_output_tokens", 4096),
         ("reasoning_effort", "high"),
         ("move_timeout", 60),
     ],

@@ -5,7 +5,7 @@ The google-generativeai package is deprecated as of early 2026.
 google-genai is the official replacement and has a native AsyncClient,
 so no run_in_executor workaround is needed.
 
-Vision is supported by gemini-1.5-* and gemini-2-* model families.
+Vision is supported by all gemini-* model families.
 """
 
 from __future__ import annotations
@@ -71,7 +71,6 @@ class GoogleProvider(LLMProvider):
         self,
         messages: list[Message],
         *,
-        max_tokens: int = 5120,
         reasoning_effort: str | None = None,
     ) -> str:
         self._last_response_metadata = None
@@ -84,7 +83,6 @@ class GoogleProvider(LLMProvider):
             )
 
             gen_config = types.GenerateContentConfig(
-                max_output_tokens=max_tokens,
                 system_instruction=system_content,
             )
 
@@ -102,7 +100,6 @@ class GoogleProvider(LLMProvider):
         self,
         messages: list[Message],
         *,
-        max_tokens: int = 5120,
         reasoning_effort: str | None = None,
     ):
         self._last_response_metadata = None
@@ -114,7 +111,6 @@ class GoogleProvider(LLMProvider):
                 [m for m in messages if m.role != "system"]
             )
             gen_config = types.GenerateContentConfig(
-                max_output_tokens=max_tokens,
                 system_instruction=system_content,
             )
             response_stream = await self._client.aio.models.generate_content_stream(

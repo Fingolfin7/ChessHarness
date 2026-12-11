@@ -36,7 +36,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
 from chessharness.auth_store import load_auth_tokens, save_auth_tokens
-from chessharness.config import ModelEntry, ProviderConfig, load_config
+from chessharness.config import REASONING_EFFORTS, ModelEntry, ProviderConfig, load_config
 from chessharness.conv_logger import ConversationLogger
 from chessharness.game import run_game
 from chessharness.logging_context import CorrelationFilter
@@ -48,6 +48,7 @@ from chessharness.players.base import (
 from chessharness.players.llm import LLMPlayer
 from chessharness.providers import create_provider
 from chessharness.providers.base import ProviderError, close_resource
+from chessharness.providers.claude_code import cli_auth_status, find_claude_cli
 from chessharness.ratings.manager import RatingManager
 from chessharness.ratings.ruleset import STANDARD_RULESET_HASH
 from chessharness.ratings.store import RatingStore
@@ -157,6 +158,9 @@ def _get_rating_manager() -> RatingManager:
 
 _COPILOT_CHAT_PROVIDER = "copilot_chat"
 _OPENAI_CHATGPT_PROVIDER = "openai_chatgpt"
+# Claude via the local Claude Code CLI (`claude -p`), billed to the CLI's
+# logged-in subscription. Auth lives in the CLI, never in auth_store.
+_CLAUDE_CODE_PROVIDER = "claude_code"
 
 # GitHub OAuth App client_id for Copilot device flow (same one used by copilot.vim / copilot.lua)
 _COPILOT_CLIENT_ID = "Iv1.b507a08c87ecfe98"
@@ -168,8 +172,7 @@ _MAX_SINGLE_GAME_REPLAY_EVENTS = 2000
 _MAX_SUBSCRIBER_QUEUE = 500
 _PROVISIONAL_RD = 110.0
 # UI guardrails keep an accidentally pasted value from creating an effectively
-# unbounded request while still allowing long reasoning runs.  The model's
-# max_output_tokens remains independent and is never reduced here.
+# unbounded request while still allowing long reasoning runs.
 _UI_MOVE_TIMEOUT_MIN = 1
 _UI_MOVE_TIMEOUT_MAX = 3600
 _UI_MOVE_TIMEOUT_PRESETS = (60, 120, 180, 300, 600, 1200)
@@ -230,6 +233,7 @@ _KNOWN_PROVIDERS: dict[str, dict] = {
     "openai":    {"base_url": None},
     _OPENAI_CHATGPT_PROVIDER: {"base_url": _OPENAI_CHATGPT_API_BASE},
     "anthropic": {"base_url": None},
+    _CLAUDE_CODE_PROVIDER: {"base_url": None},
     "google":    {"base_url": None},
     _COPILOT_CHAT_PROVIDER: {"base_url": _COPILOT_CHAT_API_BASE},
 }
@@ -306,8 +310,26 @@ def _find_model_entry(
     return None
 
 
+def _claude_code_status_sync() -> tuple[bool, str | None]:
+    """Return (logged_in, detail) for the local Claude Code CLI."""
+    if not find_claude_cli():
+        return False, "Claude Code CLI not found. Install Claude Code first."
+    status = cli_auth_status()
+    if not status:
+        return False, "Could not read `claude auth status`."
+    if not status.get("loggedIn"):
+        return False, "Claude Code is not logged in. Run `claude auth login`."
+    return True, None
+
+
+async def _claude_code_status() -> tuple[bool, str | None]:
+    return await asyncio.to_thread(_claude_code_status_sync)
+
+
 def _provider_connected(provider_name: str) -> bool:
     provider_name = _canonical_provider_name(provider_name)
+    if provider_name == _CLAUDE_CODE_PROVIDER:
+        return _claude_code_status_sync()[0]
     providers_cfg = _providers_from_config_with_migrations()
     prov = providers_cfg.get(provider_name)
     return bool((prov and prov.auth_token) or auth_tokens.get(provider_name))
@@ -497,6 +519,9 @@ async def _verify_token_detailed(
     providers_cfg: dict[str, ProviderConfig],
 ) -> tuple[bool, str | None, str | None]:
     """Return (ok, failure_kind, detail) where failure_kind is 'auth' or 'upstream'."""
+    if provider_name == _CLAUDE_CODE_PROVIDER:
+        ok, detail = await _claude_code_status()
+        return ok, (None if ok else "auth"), detail
     prov = providers_cfg.get(provider_name)
     if not prov or not prov.auth_token:
         return False, "auth", "Missing token"
@@ -715,7 +740,6 @@ def get_config():
         "show_legal_moves": config.game.show_legal_moves,
         "board_input": config.game.board_input,
         "annotate_pgn": config.game.annotate_pgn,
-        "max_output_tokens": config.game.max_output_tokens,
         "reasoning_effort": config.game.reasoning_effort,
         "move_timeout": config.game.move_timeout,
         "move_timeout_min": _UI_MOVE_TIMEOUT_MIN,
@@ -1004,6 +1028,12 @@ async def connect_auth(payload: dict):
         raise HTTPException(status_code=400, detail="provider is required")
     if provider not in _KNOWN_PROVIDERS and provider not in config.providers:
         raise HTTPException(status_code=404, detail=f"Unknown provider: {provider}")
+    if provider == _CLAUDE_CODE_PROVIDER:
+        # No token: "connecting" just re-checks the CLI's own login.
+        ok, detail = await _claude_code_status()
+        if not ok:
+            raise HTTPException(status_code=401, detail=detail)
+        return {"provider": provider, "connected": True}
     if not token:
         raise HTTPException(status_code=400, detail="token is required")
 
@@ -1871,7 +1901,7 @@ async def tournament_start(payload: dict):
       "tournament_type": "knockout",
       "draw_handling": "rematch",
       "participants": [
-        {"provider": "anthropic", "model_id": "claude-sonnet-4-6", "name": "Claude Sonnet"}
+        {"provider": "anthropic", "model_id": "claude-sonnet-5-5", "name": "Claude Sonnet 5.5"}
       ]
     }
     """
@@ -1940,8 +1970,6 @@ async def tournament_start(payload: dict):
             overrides["board_input"] = ui_settings["board_input"]
         if "annotate_pgn" in ui_settings:
             overrides["annotate_pgn"] = bool(ui_settings["annotate_pgn"])
-        if "max_output_tokens" in ui_settings:
-            overrides["max_output_tokens"] = max(1, int(ui_settings["max_output_tokens"]))
         if "move_timeout" in ui_settings:
             overrides["move_timeout"] = min(
                 _UI_MOVE_TIMEOUT_MAX,
@@ -1949,10 +1977,10 @@ async def tournament_start(payload: dict):
             )
         if "reasoning_effort" in ui_settings:
             effort = ui_settings["reasoning_effort"]
-            if effort in ("low", "medium", "high", None, "", "default", "auto", "none"):
-                overrides["reasoning_effort"] = (
-                    effort if effort in ("low", "medium", "high") else None
-                )
+            if effort in REASONING_EFFORTS:
+                overrides["reasoning_effort"] = effort
+            elif effort in (None, "", "default", "auto", "none"):
+                overrides["reasoning_effort"] = None
         if "starting_fen" in ui_settings:
             fen = (ui_settings["starting_fen"] or "").strip()
             overrides["starting_fen"] = fen if fen else None
@@ -1965,7 +1993,6 @@ async def tournament_start(payload: dict):
             board_input="text",
             show_legal_moves=True,
             annotate_pgn=False,
-            max_output_tokens=5120,
             reasoning_effort=None,
             move_timeout=120,
             starting_fen=None,
@@ -2006,7 +2033,6 @@ async def tournament_start(payload: dict):
             provider,
             game_cfg.show_legal_moves,
             game_cfg.move_timeout,
-            game_cfg.max_output_tokens,
             game_cfg.reasoning_effort,
             participant.model.id,
             config.engines.get(participant.model.id),
@@ -2109,8 +2135,6 @@ def _apply_ui_game_settings(ui_settings: dict) -> object:
             overrides["board_input"] = ui_settings["board_input"]
         if "annotate_pgn" in ui_settings:
             overrides["annotate_pgn"] = bool(ui_settings["annotate_pgn"])
-        if "max_output_tokens" in ui_settings:
-            overrides["max_output_tokens"] = max(1, int(ui_settings["max_output_tokens"]))
         if "move_timeout" in ui_settings:
             overrides["move_timeout"] = min(
                 _UI_MOVE_TIMEOUT_MAX,
@@ -2118,8 +2142,10 @@ def _apply_ui_game_settings(ui_settings: dict) -> object:
             )
         if "reasoning_effort" in ui_settings:
             effort = ui_settings["reasoning_effort"]
-            if effort in ("low", "medium", "high", None, "", "default", "auto", "none"):
-                overrides["reasoning_effort"] = effort if effort in ("low", "medium", "high") else None
+            if effort in REASONING_EFFORTS:
+                overrides["reasoning_effort"] = effort
+            elif effort in (None, "", "default", "auto", "none"):
+                overrides["reasoning_effort"] = None
         if "starting_fen" in ui_settings:
             fen = (ui_settings["starting_fen"] or "").strip()
             overrides["starting_fen"] = fen if fen else None
@@ -2246,7 +2272,6 @@ async def _build_single_game_players(start_payload: dict):
             provider,
             session_config.game.show_legal_moves,
             session_config.game.move_timeout,
-            session_config.game.max_output_tokens,
             session_config.game.reasoning_effort,
             model_id,
         )

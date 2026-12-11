@@ -22,7 +22,6 @@ def _behavior_payload(game: GameConfig) -> dict[str, object]:
         "board_input": game.board_input,
         "show_legal_moves": game.show_legal_moves,
         "max_retries": game.max_retries,
-        "max_output_tokens": game.max_output_tokens,
         "reasoning_effort": game.reasoning_effort,
         "move_timeout": game.move_timeout,
         "prompt_version": PROMPT_VERSION,

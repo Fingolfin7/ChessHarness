@@ -10,7 +10,7 @@ import logging
 import re
 from typing import TYPE_CHECKING
 
-from chessharness.players.base import GameState, MoveResponse, Player
+from chessharness.players.base import GameState, MoveResponse, Player, is_resignation
 from chessharness.providers.base import LLMProvider, Message, ProviderError
 
 if TYPE_CHECKING:
@@ -29,7 +29,11 @@ Your chosen move in SAN notation (e.g. e4, Nf3, cxd4, O-O, O-O-O, e8=Q)
 
 Rules for the ## Move section:
 - One move only, on its own line
-{legal_moves_rule}- Use SAN notation (e.g. e4, Nf3, cxd4, O-O, O-O-O, e8=Q)"""
+{legal_moves_rule}- Use SAN notation (e.g. e4, Nf3, cxd4, O-O, O-O-O, e8=Q)
+
+Resigning: if your position is truly lost with no realistic chance to save it,
+you may resign instead of moving by writing only the word resign in the
+## Move section. Resigning ends the game immediately as a loss for you."""
 
 _USER_TEXT = """\
 Position (FEN): {fen}
@@ -61,7 +65,7 @@ _UCI_RE = re.compile(r"\b([a-h][1-8][a-h][1-8][qrbnQRBN]?)\b")
 _SAN_RE = re.compile(r"\b([KQRBN]?[a-h]?[1-8]?x?[a-h][1-8](?:=[QRBN])?[+#]?|O-O-O|O-O)\b")
 
 logger = logging.getLogger(__name__)
-PROMPT_VERSION = "llm-chess-v1"
+PROMPT_VERSION = "llm-chess-v2"  # v2: models may resign
 
 
 @dataclass(frozen=True)
@@ -80,6 +84,7 @@ class ParsedResponse:
     reasoning: str
     move: str
     diagnostics: ParseDiagnostics
+    resign: bool = False
 
 
 @dataclass(frozen=True)
@@ -99,7 +104,6 @@ class LLMPlayer(Player):
         logger: ConversationLogger | None = None,
         show_legal_moves: bool = True,
         move_timeout: int = 120,
-        max_output_tokens: int = 5120,
         reasoning_effort: str | None = None,
         competitor_id: str | None = None,
     ) -> None:
@@ -108,7 +112,6 @@ class LLMPlayer(Player):
         self._logger = logger
         self._show_legal_moves = show_legal_moves
         self._move_timeout = move_timeout
-        self._max_output_tokens = max_output_tokens
         self._reasoning_effort = reasoning_effort
         self._history: list[Message] = []
         # A player instance belongs to one game. Once the provider explicitly
@@ -252,6 +255,7 @@ class LLMPlayer(Player):
             move=parsed.move,
             reasoning=parsed.reasoning,
             provider_metadata=provider_result.provider_metadata,
+            resign=parsed.resign,
         )
 
     async def _call_provider(
@@ -266,7 +270,6 @@ class LLMPlayer(Player):
             async with asyncio.timeout(self._move_timeout):
                 async for chunk in self._provider.stream(
                     messages,
-                    max_tokens=self._max_output_tokens,
                     reasoning_effort=self._reasoning_effort,
                 ):
                     raw += chunk
@@ -441,16 +444,22 @@ def _parse_response(raw: str) -> ParsedResponse:
             move_text = content
 
     if move_text:
-        move = _extract_move(move_text)
+        resign = is_resignation(move_text)
+        move = "resign" if resign else _extract_move(move_text)
         fallback_used = False
     else:
         fallback_text = _extract_bare_move_reply(raw)
-        move = _extract_move(fallback_text) if fallback_text else ""
+        resign = bool(fallback_text) and is_resignation(fallback_text)
+        if resign:
+            move = "resign"
+        else:
+            move = _extract_move(fallback_text) if fallback_text else ""
         fallback_used = bool(fallback_text)
 
     return ParsedResponse(
         reasoning=reasoning,
         move=move,
+        resign=resign,
         diagnostics=ParseDiagnostics(
             raw_length=len(raw),
             raw_tail=_tail(raw),

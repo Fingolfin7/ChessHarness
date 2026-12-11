@@ -345,6 +345,31 @@ async def run_game(
                 model_attempt += 1
                 continue
 
+            if response.resign:
+                winner = black_player if current_color == "white" else white_player
+                resign_result = "0-1" if current_color == "white" else "1-0"
+                board.set_result(resign_result)
+                board.set_termination(f"{current_color.capitalize()} resigns")
+                pgn = board.to_pgn(include_comments=config.game.annotate_pgn)
+                logger.info(
+                    "Resignation [move=%s attempt=%s color=%s player=%s provider_metadata=%s]",
+                    board.fullmove_number,
+                    attempt,
+                    current_color,
+                    current_player.name,
+                    response.provider_metadata,
+                )
+                yield GameOverEvent(
+                    result=resign_result,
+                    reason="resignation",
+                    winner_name=winner.name,
+                    pgn=pgn,
+                    total_moves=len(board.move_history_san()),
+                )
+                if config.game.save_pgn:
+                    await _save_pgn(pgn, config.pgn_dir_path)
+                return
+
             parsed, error_kind = board.parse_move(response.move)
             if parsed is None:
                 if error_kind == "illegal":

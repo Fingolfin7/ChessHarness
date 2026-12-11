@@ -22,22 +22,31 @@ class WebUiConfigurationTests(unittest.TestCase):
         self.assertEqual(payload["move_timeout_max"], 3600)
         self.assertIn(120, payload["move_timeout_presets"])
 
-    def test_ui_timeout_is_bounded_without_changing_token_budget(self) -> None:
-        cfg = Config(
-            game=GameConfig(move_timeout=120, max_output_tokens=5120),
-            providers={},
-            engines={},
-        )
+    def test_ui_timeout_is_bounded(self) -> None:
+        cfg = Config(game=GameConfig(move_timeout=120), providers={}, engines={})
 
         with patch.object(web_app, "config", cfg):
+            # A stale client may still send max_output_tokens; it is ignored.
             bounded = web_app._apply_ui_game_settings(
                 {"move_timeout": 99999, "max_output_tokens": 20480}
             )
             lower_bounded = web_app._apply_ui_game_settings({"move_timeout": 0})
 
         self.assertEqual(bounded.move_timeout, 3600)
-        self.assertEqual(bounded.max_output_tokens, 20480)
+        self.assertFalse(hasattr(bounded, "max_output_tokens"))
         self.assertEqual(lower_bounded.move_timeout, 1)
+
+    def test_ui_accepts_extended_reasoning_efforts(self) -> None:
+        cfg = Config(game=GameConfig(), providers={}, engines={})
+
+        with patch.object(web_app, "config", cfg):
+            xhigh = web_app._apply_ui_game_settings({"reasoning_effort": "xhigh"})
+            top = web_app._apply_ui_game_settings({"reasoning_effort": "max"})
+            default = web_app._apply_ui_game_settings({"reasoning_effort": "default"})
+
+        self.assertEqual(xhigh.reasoning_effort, "xhigh")
+        self.assertEqual(top.reasoning_effort, "max")
+        self.assertIsNone(default.reasoning_effort)
 
 
 class TournamentMatchFailureStateTests(unittest.TestCase):

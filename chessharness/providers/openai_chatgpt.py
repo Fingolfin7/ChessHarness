@@ -21,6 +21,7 @@ from chessharness.providers.base import (
     Message,
     ProviderError,
     close_resource,
+    openai_reasoning_effort,
 )
 
 logger = logging.getLogger(__name__)
@@ -102,14 +103,12 @@ class OpenAIChatGPTProvider(LLMProvider):
         self,
         messages: list[Message],
         *,
-        max_tokens: int = 5120,
         reasoning_effort: str | None = None,
     ) -> str:
         chunks: list[str] = []
         try:
             async for chunk in self.stream(
                 messages,
-                max_tokens=max_tokens,
                 reasoning_effort=reasoning_effort,
             ):
                 chunks.append(chunk)
@@ -121,14 +120,12 @@ class OpenAIChatGPTProvider(LLMProvider):
         self,
         messages: list[Message],
         *,
-        max_tokens: int = 5120,
         reasoning_effort: str | None = None,
     ):
         self._last_response_metadata = None
         await self._ensure_fresh_token()
         base_kwargs = self._build_request_kwargs(
             messages,
-            max_tokens=max_tokens,
             reasoning_effort=reasoning_effort,
         )
 
@@ -142,15 +139,8 @@ class OpenAIChatGPTProvider(LLMProvider):
             event_stream = await _run_with(base_kwargs)
         except Exception as exc:
             msg = str(exc).lower()
-            # Some ChatGPT/Codex deployments reject max_output_tokens and/or reasoning.
-            if "unsupported parameter: max_output_tokens" in msg:
-                fallback = dict(base_kwargs)
-                fallback.pop("max_output_tokens", None)
-                try:
-                    event_stream = await _run_with(fallback)
-                except Exception as exc2:
-                    raise ProviderError("openai_chatgpt", str(exc2), cause=exc2) from exc2
-            elif "unsupported parameter: reasoning" in msg:
+            # Some ChatGPT/Codex deployments reject the reasoning parameter.
+            if "unsupported parameter: reasoning" in msg:
                 fallback = dict(base_kwargs)
                 fallback.pop("reasoning", None)
                 try:
@@ -188,7 +178,6 @@ class OpenAIChatGPTProvider(LLMProvider):
         self,
         messages: list[Message],
         *,
-        max_tokens: int,
         reasoning_effort: str | None,
     ) -> dict[str, Any]:
         instructions = next((m.content for m in messages if m.role == "system"), "")
@@ -196,12 +185,12 @@ class OpenAIChatGPTProvider(LLMProvider):
             "model": self._model,
             "instructions": instructions,
             "input": self._build_input([m for m in messages if m.role != "system"]),
-            "max_output_tokens": max_tokens,
             # Keep server-side conversation state off; game history is explicit.
             "store": False,
         }
-        if reasoning_effort in {"low", "medium", "high"}:
-            kwargs["reasoning"] = {"effort": reasoning_effort}
+        effort = openai_reasoning_effort(reasoning_effort)
+        if effort:
+            kwargs["reasoning"] = {"effort": effort}
         return kwargs
 
     def _build_input(self, messages: list[Message]) -> list[dict]:

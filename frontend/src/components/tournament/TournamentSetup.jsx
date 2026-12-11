@@ -66,7 +66,6 @@ export default function TournamentSetup() {
     showLegalMoves: true,
     boardInput: 'text',
     annotatePgn: false,
-    maxOutputTokens: 5120,
     reasoningEffort: 'default',
     moveTimeout: 120,
     startingFen: '',
@@ -82,7 +81,6 @@ export default function TournamentSetup() {
       showLegalMoves: defaultSettings.showLegalMoves,
       boardInput: defaultSettings.boardInput,
       annotatePgn: defaultSettings.annotatePgn,
-      maxOutputTokens: defaultSettings.maxOutputTokens,
       reasoningEffort: defaultSettings.reasoningEffort,
       moveTimeout: defaultSettings.moveTimeout,
     }))
@@ -127,7 +125,6 @@ export default function TournamentSetup() {
       showLegalMoves: true,
       boardInput: 'text',
       annotatePgn: false,
-      maxOutputTokens: 5120,
       reasoningEffort: 'default',
       moveTimeout: 120,
       startingFen: '',
@@ -196,7 +193,6 @@ export default function TournamentSetup() {
             show_legal_moves: settings.showLegalMoves,
             board_input: settings.boardInput,
             annotate_pgn: settings.annotatePgn,
-            max_output_tokens: settings.maxOutputTokens,
             reasoning_effort: settings.reasoningEffort,
             move_timeout: settings.moveTimeout,
             starting_fen: settings.startingFen.trim() || null,
@@ -368,20 +364,6 @@ export default function TournamentSetup() {
             </select>
           </div>
 
-          <div className="ts-settings-row">
-            <label className="ts-settings-label" htmlFor="ts-max-tokens">Max Output Tokens</label>
-            <input
-              id="ts-max-tokens"
-              type="number"
-              min="64"
-              max="32768"
-              className="settings-number"
-              value={settings.maxOutputTokens}
-              disabled={Boolean(benchmarkCompetitorId)}
-              onChange={e => setSettings(s => ({ ...s, maxOutputTokens: Math.max(1, parseInt(e.target.value, 10) || 1) }))}
-            />
-          </div>
-
           <MoveTimeoutSetting
             id="ts-move-timeout"
             value={settings.moveTimeout}
@@ -404,6 +386,8 @@ export default function TournamentSetup() {
               <option value="low">Low</option>
               <option value="medium">Medium</option>
               <option value="high">High</option>
+              <option value="xhigh">Extra High</option>
+              <option value="max">Max</option>
             </select>
           </div>
 

@@ -1,9 +1,8 @@
 /**
  * Shared move-timeout choices for the game and tournament setup screens.
  *
- * The timeout is a wall-clock deadline for one model turn.  It deliberately
- * does not change the model's max_output_tokens setting; a model may use its
- * full configured output capacity as long as it finishes before this deadline.
+ * The timeout is a wall-clock deadline for one model turn; output length is
+ * otherwise uncapped, so a model may answer at any length that fits in it.
  */
 
 export const DEFAULT_MOVE_TIMEOUT = 120

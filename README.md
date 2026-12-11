@@ -10,7 +10,7 @@ I got the idea to make it after watching GothamChess's series where he makes AI 
 
 ## Features
 
-- **Multi-provider** — OpenAI/Codex, Google Gemini, Anthropic, GitHub Copilot Chat, OpenRouter
+- **Multi-provider** — OpenAI/Codex, Google Gemini, Anthropic (API or Claude Code subscription), GitHub Copilot Chat, OpenRouter
 - **Rich context per turn** — FEN + ASCII board, or PNG image for vision models; per-player chat history so models can plan across turns; optional valid-move injection ([details](docs/context-handling.md))
 - **Live reasoning panel** — see each model's chain-of-thought as it streams in
 - **Move history** — click any move to replay the game from that position
@@ -176,32 +176,37 @@ providers:
   openai:
     api_key: "sk-..."
     models:
-      - id: gpt-5.6-sol
-        name: "GPT-5.6 Sol"
+      - id: gpt-6.2-astra
+        name: "GPT-6.2 Astra"
         supports_vision: true
-      - id: gpt-5.6-terra
-        name: "GPT-5.6 Terra"
-        supports_vision: true
-      - id: gpt-5.6-luna
-        name: "GPT-5.6 Luna"
+      - id: gpt-6.2-sol
+        name: "GPT-6.2 Sol"
         supports_vision: true
   google:
     api_key: "AIza..."
     models:
-      - id: gemini-3.1-pro-preview
-        name: "Gemini 3.1 Pro (Preview)"
+      - id: gemini-4-carbon
+        name: "Gemini 4 Carbon"
+        supports_vision: true
+      - id: gemini-4-neon
+        name: "Gemini 4 Neon"
+        supports_vision: true
+      - id: gemini-4-hydrogen
+        name: "Gemini 4 Hydrogen"
         supports_vision: true
   anthropic:
     api_key: "sk-ant-..."
     models:
-      - id: claude-fable-5
-        name: "Claude Fable 5"
+      - id: claude-opus-5-5
+        name: "Claude Opus 5.5"
         supports_vision: true
-      - id: claude-opus-5
-        name: "Claude Opus 5"
+      - id: claude-sonnet-5-5
+        name: "Claude Sonnet 5.5"
         supports_vision: true
-      - id: claude-sonnet-5
-        name: "Claude Sonnet 5"
+  claude_code:          # Claude subscription via `claude -p`; no key needed
+    models:
+      - id: claude-opus-5-5
+        name: "Claude Opus 5.5"
         supports_vision: true
   openrouter:
     api_key: "sk-or-..."
@@ -218,13 +223,12 @@ providers:
 Additional providers (`openai_chatgpt` / Codex and `copilot_chat`) follow the same pattern—see `config.example.yaml` for the complete model list.
 
 Notes:
-- `max_output_tokens` is a per-move/per-response setting, not a full-game budget.
-- For `openai_chatgpt` (Codex endpoint), `max_output_tokens` may be ignored because some Codex deployments reject a max-token parameter.
+- Output length is not capped by the harness; each model may use its full output capacity. The move timeout is the only per-turn limit.
+- `reasoning_effort` accepts `low`, `medium`, `high`, `xhigh` or `max` (or `null` for the model default). Claude models get it as `effort` (`--effort` for `claude_code`); OpenAI models get it as `reasoning_effort`, with `max` sent as `xhigh`; Gemini ignores it.
+- Models may **resign** by writing `resign` in their `## Move` section; the game ends as a loss for them (`reason: resignation`, PGN `Termination` tag). CLI human players can type `resign` too.
 - The Game and Tournament setup screens expose `game.move_timeout` as a preset
   or custom per-turn wall-clock deadline (1 second to 1 hour). The deadline
-  covers the complete turn, including permitted retries or text fallback; it is
-  independent of `max_output_tokens`, so the configured model output capacity
-  is preserved.
+  covers the complete turn, including permitted retries or text fallback.
 
 
 ---
@@ -324,5 +328,7 @@ Providers can be connected in two ways:
 
 GitHub Copilot Chat supports a device-flow sign-in ("Sign in with GitHub") directly from the setup screen.
 OpenAI ChatGPT/Codex supports "Use Codex Login", which imports your local Codex auth from `~/.codex/auth.json` (run `codex login` first). This is separate from regular OpenAI API-key auth.
+
+**Claude Code (`claude_code`)** plays Claude models through your Claude subscription instead of the API. Install [Claude Code](https://code.claude.com) and run `claude auth login`; the provider then runs `claude -p` once per move with tools, MCP servers and settings files disabled. `ANTHROPIC_API_KEY`/`ANTHROPIC_AUTH_TOKEN` are stripped from the subprocess so it can't fall back to API billing. Moves count against your plan's usage limits, and models your plan doesn't include (e.g. Fable on Pro) fail with an "out of usage credits" error. Set `CHESSHARNESS_CLAUDE_CLI` if `claude` is not on `PATH`.
 
 For implementation details and flow diagrams, see [docs/provider-auth-architecture.md](docs/provider-auth-architecture.md).

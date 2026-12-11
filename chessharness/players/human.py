@@ -11,7 +11,7 @@ from __future__ import annotations
 import asyncio
 from uuid import uuid4
 
-from chessharness.players.base import Player, GameState, MoveResponse
+from chessharness.players.base import Player, GameState, MoveResponse, is_resignation
 
 
 class HumanPlayer(Player):
@@ -28,13 +28,13 @@ class HumanPlayer(Player):
             legal_preview += f" ... ({len(state.legal_moves_san)} total)"
 
         prompt = (
-            f"\n[{state.color.upper()}] Your move (SAN or UCI) "
+            f"\n[{state.color.upper()}] Your move (SAN or UCI, or 'resign') "
             f"[legal: {legal_preview}]: "
         )
         loop = asyncio.get_event_loop()
         raw = await loop.run_in_executor(None, input, prompt)
         move = raw.strip()
-        return MoveResponse(raw=raw, move=move)
+        return MoveResponse(raw=raw, move=move, resign=is_resignation(move))
 
 
 class QueuedHumanPlayer(Player):
@@ -54,4 +54,4 @@ class QueuedHumanPlayer(Player):
     async def get_move(self, state: GameState, chunk_queue: asyncio.Queue | None = None) -> MoveResponse:
         raw = await self._moves.get()
         move = raw.strip()
-        return MoveResponse(raw=raw, move=move)
+        return MoveResponse(raw=raw, move=move, resign=is_resignation(move))

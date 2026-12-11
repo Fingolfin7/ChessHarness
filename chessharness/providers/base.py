@@ -15,6 +15,18 @@ from typing import AsyncIterator, Literal, NamedTuple
 import httpx
 
 
+# Reasoning effort levels the harness understands. Each provider maps these to
+# what its API accepts (see openai_reasoning_effort for OpenAI's top level).
+REASONING_EFFORTS = ("low", "medium", "high", "xhigh", "max")
+
+
+def openai_reasoning_effort(effort: str | None) -> str | None:
+    """Map a harness effort onto OpenAI's scale, whose highest level is xhigh."""
+    if effort not in REASONING_EFFORTS:
+        return None
+    return "xhigh" if effort == "max" else effort
+
+
 ProviderErrorKind = Literal[
     "timeout",
     "rate_limit",
@@ -64,7 +76,6 @@ class LLMProvider(ABC):
         self,
         messages: list[Message],
         *,
-        max_tokens: int = 5120,
         reasoning_effort: str | None = None,
     ) -> str:
         """
@@ -72,8 +83,11 @@ class LLMProvider(ABC):
 
         Args:
             messages: Full conversation including system message at index 0.
-            max_tokens: Token budget for the response. Default 5120 to allow
-                        for the structured ## Reasoning / ## Move format.
+            reasoning_effort: One of REASONING_EFFORTS, or None for the
+                        model's default. Providers ignore levels they can't use.
+
+        Output length is not capped by the harness; each provider leaves it at
+        the model's maximum (or the largest value its API requires).
 
         Raises:
             ProviderError: Wraps provider-specific exceptions for uniform handling.
@@ -85,7 +99,6 @@ class LLMProvider(ABC):
         self,
         messages: list[Message],
         *,
-        max_tokens: int = 5120,
         reasoning_effort: str | None = None,
     ) -> AsyncIterator[str]:
         """

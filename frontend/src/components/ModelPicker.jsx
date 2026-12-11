@@ -23,7 +23,6 @@ export default function ModelPicker({
     showLegalMoves: true,
     boardInput: 'text',
     annotatePgn: false,
-    maxOutputTokens: 5120,
     reasoningEffort: 'default',
     moveTimeout: 120,
     startingFen: '',
@@ -112,7 +111,6 @@ export default function ModelPicker({
         show_legal_moves: settings.showLegalMoves,
         board_input: settings.boardInput,
         annotate_pgn: settings.annotatePgn,
-        max_output_tokens: settings.maxOutputTokens,
         reasoning_effort: settings.reasoningEffort === 'default' ? null : settings.reasoningEffort,
         move_timeout: settings.moveTimeout,
         starting_fen: settings.startingFen.trim() || null,
@@ -140,6 +138,16 @@ export default function ModelPicker({
     if (provider === 'copilot_chat') cancelCopilotFlow()
     const result = await onDisconnect(provider)
     setAuthMessage(result ? `Disconnected ${provider}.` : `Failed to disconnect ${provider}.`)
+  }
+
+  const checkClaudeCode = async () => {
+    setAuthMessage('Checking Claude Code login...')
+    const result = await onConnect('claude_code', '')
+    setAuthMessage(
+      result.ok
+        ? 'Claude Code connected (uses your Claude subscription).'
+        : `claude_code: ${result.error}`,
+    )
   }
 
   const connectChatGPTCodex = async () => {
@@ -315,6 +323,29 @@ export default function ModelPicker({
                 )
               }
 
+              if (provider === 'claude_code') {
+                return (
+                  <div key="claude_code" className="auth-row">
+                    <div className="auth-provider">
+                      <strong>{providerLabel(provider)}</strong>
+                      <span className={connected ? 'auth-connected' : 'auth-disconnected'}>
+                        {connected ? 'Connected' : 'Not connected'}
+                      </span>
+                    </div>
+                    <p className="auth-hint">
+                      {connected
+                        ? 'Runs `claude -p` with your Claude Code login (subscription, no API key).'
+                        : 'Run `claude auth login` in a terminal, then check again.'}
+                    </p>
+                    {!connected && (
+                      <div className="auth-actions">
+                        <button className="btn-inline" onClick={checkClaudeCode}>Check again</button>
+                      </div>
+                    )}
+                  </div>
+                )
+              }
+
               if (provider === 'openai_chatgpt') {
                 return (
                   <div key="openai_chatgpt" className="auth-row">
@@ -480,23 +511,6 @@ export default function ModelPicker({
                   <option value="image">Image (board screenshot)</option>
                 </select>
               </div>
-              <div className="settings-row">
-                <label className="settings-label" htmlFor="max-output-tokens">Max Output Tokens</label>
-                <input
-                  id="max-output-tokens"
-                  type="number"
-                  min="64"
-                  max="32768"
-                  className="settings-number"
-                  value={settings.maxOutputTokens}
-                  onChange={e =>
-                    setSettings(s => ({
-                      ...s,
-                      maxOutputTokens: Math.max(1, parseInt(e.target.value, 10) || 1),
-                    }))
-                  }
-                />
-              </div>
               <MoveTimeoutSetting
                 id="move-timeout"
                 value={settings.moveTimeout}
@@ -514,6 +528,8 @@ export default function ModelPicker({
                   <option value="low">Low</option>
                   <option value="medium">Medium</option>
                   <option value="high">High</option>
+                  <option value="xhigh">Extra High</option>
+                  <option value="max">Max</option>
                 </select>
               </div>
               <div className="settings-row settings-row-check">

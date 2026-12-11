@@ -3,6 +3,7 @@ Provider factory.
 
 create_provider() is the single entry point for instantiating any LLMProvider.
 Kimi/Moonshot and other OpenAI-compatible providers are handled as special cases of OpenAIProvider with a custom base_url.
+claude_code runs Claude through the local Claude Code CLI (`claude -p`) on the user's subscription, so it needs no token.
 
 To add a new provider:
   1. Create chessharness/providers/<name>.py implementing LLMProvider
@@ -25,6 +26,7 @@ from chessharness.providers.openai import OpenAIProvider
 from chessharness.providers.openai_chatgpt import OpenAIChatGPTProvider
 from chessharness.providers.anthropic import AnthropicProvider
 from chessharness.providers.google import GoogleProvider
+from chessharness.providers.claude_code import ClaudeCodeProvider
 
 __all__ = [
     "LLMProvider",
@@ -35,6 +37,7 @@ __all__ = [
     "OpenAIChatGPTProvider",
     "AnthropicProvider",
     "GoogleProvider",
+    "ClaudeCodeProvider",
     "create_provider",
 ]
 
@@ -60,6 +63,13 @@ def create_provider(
     if prov_cfg is None:
         raise ValueError(
             f"Provider '{provider_name}' is not defined in the providers section of config.yaml"
+        )
+
+    if provider_name == "claude_code":
+        # Uses the Claude Code CLI's own login (subscription), not a token.
+        return ClaudeCodeProvider(
+            model=model_id,
+            supports_vision_override=supports_vision_override,
         )
 
     token = prov_cfg.auth_token
@@ -113,5 +123,5 @@ def create_provider(
         case _:
             raise ValueError(
                 f"Unknown provider: '{provider_name}'. "
-                "Supported: openai, openai_chatgpt, anthropic, google, kimi, copilot_chat, groq, openrouter"
+                "Supported: openai, openai_chatgpt, anthropic, claude_code, google, kimi, copilot_chat, groq, openrouter"
             )

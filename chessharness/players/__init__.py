@@ -34,7 +34,6 @@ def create_player(
     provider: LLMProvider | None = None,
     show_legal_moves: bool = True,
     move_timeout: int = 120,
-    max_output_tokens: int = 5120,
     reasoning_effort: str | None = None,
     model_id: str | None = None,
     engine_profile: EngineProfile | None = None,
@@ -72,7 +71,6 @@ def create_player(
                 provider=provider,
                 show_legal_moves=show_legal_moves,
                 move_timeout=move_timeout,
-                max_output_tokens=max_output_tokens,
                 reasoning_effort=reasoning_effort,
                 competitor_id=(
                     f"llm:{provider_name}:{model_id}"

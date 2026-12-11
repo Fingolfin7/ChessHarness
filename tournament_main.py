@@ -69,8 +69,7 @@ async def _main() -> None:
             provider,
             config.game.show_legal_moves,
             config.game.move_timeout,
-            config.game.max_output_tokens,
-            config.game.reasoning_effort,
+                config.game.reasoning_effort,
             participant.model.id,
             config.engines.get(participant.model.id),
         )

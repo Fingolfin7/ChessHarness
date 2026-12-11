@@ -11,6 +11,7 @@ import asyncio
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 import logging
+import re
 from collections.abc import Iterable
 
 from chessharness.events import Color
@@ -28,6 +29,22 @@ class MoveResponse:
     move: str
     reasoning: str = ""
     provider_metadata: dict[str, object] = field(default_factory=dict)
+    # True when the player resigns instead of moving; `move` is then ignored.
+    resign: bool = False
+
+
+_RESIGN_WORDS = frozenset({"resign", "resigns", "i resign", "resignation"})
+
+
+def is_resignation(text: str) -> bool:
+    """True if a move reply's first line is a resignation and nothing else.
+
+    Deliberately strict: "resign" must be the whole line (markdown and
+    punctuation aside), so prose such as "I won't resign" never ends a game.
+    """
+    first_line = next((line for line in text.splitlines() if line.strip()), "")
+    normalized = re.sub(r"[\s*`_.!:]+", " ", first_line).strip().casefold()
+    return normalized in _RESIGN_WORDS
 
 
 @dataclass

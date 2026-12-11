@@ -1,6 +1,7 @@
 const PROVIDER_LABELS = {
   openai_chatgpt: 'OPENAI_CODEX',
   copilot_chat: 'GITHUB_COPILOT',
+  claude_code: 'CLAUDE_CODE',
 }
 
 export function providerLabel(provider) {
@@ -9,6 +10,7 @@ export function providerLabel(provider) {
 
 const PROVIDER_ORDER = [
   'openai_chatgpt',
+  'claude_code',
   'copilot_chat',
   'openai',
   'google',

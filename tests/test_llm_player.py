@@ -27,7 +27,6 @@ class _FakeProvider(LLMProvider):
         self,
         messages: list[Message],
         *,
-        max_tokens: int = 5120,
         reasoning_effort: str | None = None,
     ) -> str:
         self.last_messages = messages
@@ -37,14 +36,10 @@ class _FakeProvider(LLMProvider):
         self,
         messages: list[Message],
         *,
-        max_tokens: int = 5120,
         reasoning_effort: str | None = None,
     ):
         self.last_messages = messages
-        self.last_stream_kwargs = {
-            "max_tokens": max_tokens,
-            "reasoning_effort": reasoning_effort,
-        }
+        self.last_stream_kwargs = {"reasoning_effort": reasoning_effort}
         for chunk in self._chunks:
             yield chunk
 
@@ -61,7 +56,6 @@ class _ImageRejectingProvider(_FakeProvider):
         self,
         messages: list[Message],
         *,
-        max_tokens: int = 5120,
         reasoning_effort: str | None = None,
     ):
         self.calls.append(messages)
@@ -110,22 +104,42 @@ class LLMPlayerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual("".join(chunks), response.raw)
         self.assertEqual(response.move, "e2e4")
         self.assertIn("Good line", response.reasoning)
-        self.assertEqual(provider.last_stream_kwargs, {"max_tokens": 5120, "reasoning_effort": None})
+        self.assertEqual(provider.last_stream_kwargs, {"reasoning_effort": None})
 
-    async def test_streaming_applies_token_budget_and_reasoning_effort(self) -> None:
+    async def test_streaming_applies_reasoning_effort(self) -> None:
         provider = _FakeProvider(
             supports_vision=True,
             chunks=["## Reasoning\nx\n\n## Move\ne2e4\n"],
         )
-        player = LLMPlayer(
-            name="P",
-            provider=provider,
-            max_output_tokens=2048,
-            reasoning_effort="high",
-        )
+        player = LLMPlayer(name="P", provider=provider, reasoning_effort="max")
 
         await player.get_move(_state())
-        self.assertEqual(provider.last_stream_kwargs, {"max_tokens": 2048, "reasoning_effort": "high"})
+        self.assertEqual(provider.last_stream_kwargs, {"reasoning_effort": "max"})
+
+    async def test_resign_in_move_section_sets_flag(self) -> None:
+        provider = _FakeProvider(
+            supports_vision=True,
+            chunks=["## Reasoning\nMate in 2 is unstoppable.\n\n## Move\n**Resign**\n"],
+        )
+        player = LLMPlayer(name="P", provider=provider)
+
+        response = await player.get_move(_state())
+
+        self.assertTrue(response.resign)
+        self.assertEqual(response.move, "resign")
+        self.assertIn("unstoppable", response.reasoning)
+
+    async def test_prose_mentioning_resign_is_not_resignation(self) -> None:
+        provider = _FakeProvider(
+            supports_vision=True,
+            chunks=["## Reasoning\nI will not resign yet.\n\n## Move\ne4 - no reason to resign\n"],
+        )
+        player = LLMPlayer(name="P", provider=provider)
+
+        response = await player.get_move(_state())
+
+        self.assertFalse(response.resign)
+        self.assertEqual(response.move, "e4")
 
     async def test_close_delegates_to_provider(self) -> None:
         provider = _FakeProvider(supports_vision=True, chunks=[])

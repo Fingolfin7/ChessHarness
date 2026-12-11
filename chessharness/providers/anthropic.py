@@ -17,11 +17,18 @@ import anthropic
 
 from chessharness.providers.base import (
     DEFAULT_NETWORK_TIMEOUT,
+    REASONING_EFFORTS,
     LLMProvider,
     Message,
     ProviderError,
     close_resource,
 )
+
+# The Messages API requires max_tokens. These are ceilings, not budgets: the
+# model stops when it's done. Non-streaming stays lower so the SDK doesn't
+# refuse the request for exceeding its HTTP timeout estimate.
+_COMPLETE_MAX_TOKENS = 16_000
+_STREAM_MAX_TOKENS = 64_000
 
 _VISION_PREFIXES = (
     "claude-3",
@@ -69,7 +76,6 @@ class AnthropicProvider(LLMProvider):
         self,
         messages: list[Message],
         *,
-        max_tokens: int = 5120,
         reasoning_effort: str | None = None,
     ) -> str:
         self._last_response_metadata = None
@@ -82,9 +88,10 @@ class AnthropicProvider(LLMProvider):
             )
             response = await self._client.messages.create(
                 model=self._model,
-                max_tokens=max_tokens,
+                max_tokens=_COMPLETE_MAX_TOKENS,
                 system=system_content,
                 messages=user_messages,  # type: ignore[arg-type]
+                **_effort_kwargs(reasoning_effort),
             )
             self._last_response_metadata = _message_metadata(response)
             block = response.content[0]
@@ -96,7 +103,6 @@ class AnthropicProvider(LLMProvider):
         self,
         messages: list[Message],
         *,
-        max_tokens: int = 5120,
         reasoning_effort: str | None = None,
     ):
         self._last_response_metadata = None
@@ -109,9 +115,10 @@ class AnthropicProvider(LLMProvider):
             )
             async with self._client.messages.stream(
                 model=self._model,
-                max_tokens=max_tokens,
+                max_tokens=_STREAM_MAX_TOKENS,
                 system=system_content,
                 messages=user_messages,  # type: ignore[arg-type]
+                **_effort_kwargs(reasoning_effort),
             ) as stream:
                 async for text in stream.text_stream:
                     yield text
@@ -145,6 +152,13 @@ class AnthropicProvider(LLMProvider):
             else:
                 result.append({"role": msg.role, "content": msg.content})
         return result
+
+
+def _effort_kwargs(reasoning_effort: str | None) -> dict[str, Any]:
+    """Effort goes in output_config; omit it to keep the model's default."""
+    if reasoning_effort in REASONING_EFFORTS:
+        return {"output_config": {"effort": reasoning_effort}}
+    return {}
 
 
 def _message_metadata(message: Any) -> dict[str, object]:

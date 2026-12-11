@@ -284,5 +284,30 @@ class GameReliabilityTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(all(e.failure_kind == "provider_empty_response" for e in failures))
 
 
+    async def test_resignation_ends_game_as_loss_for_resigner(self) -> None:
+        white = _ScriptedPlayer("White", [MoveResponse(raw="e4", move="e4")])
+        black = _ScriptedPlayer(
+            "Black",
+            [MoveResponse(raw="## Move\nresign", move="resign", resign=True)],
+        )
+        collected = [
+            event
+            async for event in run_game(
+                Config(GameConfig(move_timeout=5, save_pgn=False), {}),
+                white,
+                black,
+            )
+        ]
+
+        over = collected[-1]
+        self.assertIsInstance(over, GameOverEvent)
+        self.assertEqual(over.result, "1-0")
+        self.assertEqual(over.reason, "resignation")
+        self.assertEqual(over.winner_name, "White")
+        self.assertEqual(over.total_moves, 1)
+        self.assertIn('[Termination "Black resigns"]', over.pgn)
+        self.assertFalse(any(isinstance(e, InvalidMoveEvent) for e in collected))
+
+
 if __name__ == "__main__":
     unittest.main()

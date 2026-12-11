@@ -64,7 +64,6 @@ Game/Tournament start
   - `assistant` -> `output_text`
 - Endpoint requires streaming (`stream=true`).
 - Provider includes compatibility fallbacks:
-  - retries without `max_output_tokens` if unsupported
   - retries without `reasoning` if unsupported
 
 ### Token refresh behavior

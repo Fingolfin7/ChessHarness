@@ -11,7 +11,7 @@ import {
  *
  * The preset select is only a convenience; the number input remains the
  * source of truth so arbitrary values (including long reasoning runs) are
- * supported without changing max_output_tokens.
+ * supported.
  */
 export default function MoveTimeoutSetting({
   id,

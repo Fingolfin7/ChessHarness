@@ -176,6 +176,10 @@ class ChessBoard:
     def set_result(self, result: str) -> None:
         self._game.headers["Result"] = result
 
+    def set_termination(self, text: str) -> None:
+        """Record how the game ended (PGN Termination tag), e.g. 'White resigns'."""
+        self._game.headers["Termination"] = text
+
     def annotate_last_move(self, comment: str) -> None:
         """Attach a PGN comment to the most recently played move node."""
         self._node.comment = comment

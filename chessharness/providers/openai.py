@@ -5,7 +5,8 @@ Pass base_url to redirect requests to a compatible endpoint.
 Vision support is inferred from model name prefixes.
 
 Parameter compatibility notes:
-- max_completion_tokens: used by all models (replaces the deprecated max_tokens).
+- No output cap is sent; the model's own maximum applies.
+- reasoning_effort: sent for gpt-5/6 and o-series models; "max" maps to "xhigh".
 - temperature: not supported by reasoning models (o1, o3, o4-series); omitted for those.
 """
 
@@ -24,6 +25,7 @@ from chessharness.providers.base import (
     Message,
     ProviderError,
     close_resource,
+    openai_reasoning_effort,
 )
 
 logger = logging.getLogger(__name__)
@@ -155,13 +157,12 @@ class OpenAIProvider(LLMProvider):
         self,
         messages: list[Message],
         *,
-        max_tokens: int = 5120,
         reasoning_effort: str | None = None,
     ) -> str:
         await self._ensure_fresh_token()
         self._last_response_metadata = None
         try:
-            return await self._do_complete(messages, max_tokens=max_tokens, reasoning_effort=reasoning_effort)
+            return await self._do_complete(messages, reasoning_effort=reasoning_effort)
         except _OpenAIAuthError as exc:
             if self._token_refresher is not None:
                 logger.warning(
@@ -170,7 +171,7 @@ class OpenAIProvider(LLMProvider):
                 )
                 await self._ensure_fresh_token(force=True)
                 try:
-                    return await self._do_complete(messages, max_tokens=max_tokens, reasoning_effort=reasoning_effort)
+                    return await self._do_complete(messages, reasoning_effort=reasoning_effort)
                 except Exception as exc2:
                     logger.error("complete() failed after token refresh [provider=%s model=%s]: %s",
                                  self._provider_label, self._model, exc2, exc_info=True)
@@ -187,7 +188,6 @@ class OpenAIProvider(LLMProvider):
         self,
         messages: list[Message],
         *,
-        max_tokens: int = 5120,
         reasoning_effort: str | None = None,
     ):
         self._last_response_metadata = None
@@ -195,7 +195,7 @@ class OpenAIProvider(LLMProvider):
         retried = False
         while True:
             try:
-                async for chunk in self._do_stream(messages, max_tokens=max_tokens, reasoning_effort=reasoning_effort):
+                async for chunk in self._do_stream(messages, reasoning_effort=reasoning_effort):
                     yield chunk
                 return
             except _OpenAIAuthError as exc:
@@ -219,17 +219,16 @@ class OpenAIProvider(LLMProvider):
         self,
         messages: list[Message],
         *,
-        max_tokens: int,
         reasoning_effort: str | None,
     ) -> str:
         api_messages = self._build_api_messages(messages)
         request_kwargs: dict = {}
-        if reasoning_effort and _supports_reasoning_effort(self._model):
-            request_kwargs["reasoning_effort"] = reasoning_effort
+        effort = openai_reasoning_effort(reasoning_effort)
+        if effort and _supports_reasoning_effort(self._model):
+            request_kwargs["reasoning_effort"] = effort
         response = await self._client.chat.completions.create(
             model=self._model,
             messages=api_messages,  # type: ignore[arg-type]
-            max_completion_tokens=max_tokens,
             **request_kwargs,
         )
         self._last_response_metadata = _completion_metadata(response=response)
@@ -239,18 +238,17 @@ class OpenAIProvider(LLMProvider):
         self,
         messages: list[Message],
         *,
-        max_tokens: int,
         reasoning_effort: str | None,
     ):
         self._last_response_metadata = None
         api_messages = self._build_api_messages(messages)
         request_kwargs: dict = {}
-        if reasoning_effort and _supports_reasoning_effort(self._model):
-            request_kwargs["reasoning_effort"] = reasoning_effort
+        effort = openai_reasoning_effort(reasoning_effort)
+        if effort and _supports_reasoning_effort(self._model):
+            request_kwargs["reasoning_effort"] = effort
         async with await self._client.chat.completions.create(
             model=self._model,
             messages=api_messages,  # type: ignore[arg-type]
-            max_completion_tokens=max_tokens,
             stream=True,
             **request_kwargs,
         ) as stream:

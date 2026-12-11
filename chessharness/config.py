@@ -14,7 +14,8 @@ from typing import Literal
 import yaml
 
 BoardInputMode = Literal["text", "image"]
-ReasoningEffort = Literal["low", "medium", "high"]
+ReasoningEffort = Literal["low", "medium", "high", "xhigh", "max"]
+REASONING_EFFORTS: tuple[str, ...] = ("low", "medium", "high", "xhigh", "max")
 
 
 @dataclass
@@ -23,7 +24,6 @@ class GameConfig:
     board_input: BoardInputMode = "text"
     show_legal_moves: bool = True
     annotate_pgn: bool = False
-    max_output_tokens: int = 5120
     reasoning_effort: ReasoningEffort | None = None
     move_timeout: int = 120   # seconds before a model response is abandoned
     save_pgn: bool = True
@@ -139,7 +139,6 @@ def load_config(path: str | Path = "config.yaml") -> Config:
             board_input=game_raw.get("board_input", "text"),
             show_legal_moves=bool(game_raw.get("show_legal_moves", True)),
             annotate_pgn=bool(game_raw.get("annotate_pgn", False)),
-            max_output_tokens=int(game_raw.get("max_output_tokens", 5120)),
             reasoning_effort=_parse_reasoning_effort(game_raw.get("reasoning_effort")),
             move_timeout=int(game_raw.get("move_timeout", 120)),
             save_pgn=bool(game_raw.get("save_pgn", True)),
@@ -214,8 +213,6 @@ def _validate(config: Config) -> None:
         )
     if config.game.max_retries < 1:
         raise ValueError("game.max_retries must be >= 1")
-    if config.game.max_output_tokens < 1:
-        raise ValueError("game.max_output_tokens must be >= 1")
     if config.game.move_timeout < 1:
         raise ValueError("game.move_timeout must be >= 1")
     for profile in config.engines.values():
@@ -248,8 +245,9 @@ def _parse_reasoning_effort(value: object) -> ReasoningEffort | None:
         text = value.strip().lower()
         if not text or text in {"none", "default", "auto"}:
             return None
-        if text in {"low", "medium", "high"}:
+        if text in REASONING_EFFORTS:
             return text  # type: ignore[return-value]
     raise ValueError(
-        f"game.reasoning_effort must be one of low/medium/high/null, got {value!r}"
+        "game.reasoning_effort must be one of "
+        f"{'/'.join(REASONING_EFFORTS)}/null, got {value!r}"
     )
