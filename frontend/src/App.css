@@ -20,6 +20,9 @@
   --nav-h:        44px;
   --header-h:     48px;
   --reasoning-h:  200px;
+  --board-max:    calc(100vh - var(--header-h) - var(--reasoning-h) - 6rem);
+  --eval-bar-w:   20px;
+  --eval-bar-gap: 6px;
   font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
   font-size: clamp(12px, 0.8vw + 7px, 17px);
 }
@@ -565,16 +568,19 @@ html, body, #root {
 /* Board wrapper — fills column width, constrained so it stays square on screen */
 .board-wrapper {
   width: 100%;
-  max-width: calc(100vh - var(--header-h) - var(--reasoning-h) - 6rem);
+  max-width: var(--board-max);
 }
 
 /* ── Evaluation bar (lichess-style) ────────────────────────────────────── */
+/* Bar + board share one centred row; the summary below uses the same width
+   and indents past the bar so its text lines up with the board's left edge. */
 .board-with-eval {
   display: flex;
   justify-content: center;
   align-items: stretch;
-  gap: 6px;
+  gap: var(--eval-bar-gap);
   width: 100%;
+  max-width: calc(var(--board-max) + var(--eval-bar-w) + var(--eval-bar-gap));
 }
 
 .board-with-eval > .board-wrapper {
@@ -586,7 +592,7 @@ html, body, #root {
   --eval-white: #f2f2f2;
   --eval-black: #403d39;
   position: relative;
-  flex: 0 0 20px;
+  flex: 0 0 var(--eval-bar-w);
   overflow: hidden;
   border-radius: 3px;
   background: var(--eval-black);
@@ -647,7 +653,10 @@ html, body, #root {
   flex-wrap: wrap;
   align-items: baseline;
   gap: 0.4rem 0.9rem;
+  box-sizing: border-box;
   width: 100%;
+  max-width: calc(var(--board-max) + var(--eval-bar-w) + var(--eval-bar-gap));
+  padding-left: calc(var(--eval-bar-w) + var(--eval-bar-gap));
   font-size: 0.8rem;
   color: var(--text-dim);
 }
@@ -665,7 +674,7 @@ html, body, #root {
 .eval-summary-note { font-style: italic; }
 
 @media (max-width: 640px) {
-  .eval-bar { flex-basis: 14px; }
+  :root { --eval-bar-w: 14px; }
   .eval-bar-label { font-size: 8px; }
 }
 
