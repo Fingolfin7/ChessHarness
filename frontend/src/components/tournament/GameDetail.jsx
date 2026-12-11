@@ -12,6 +12,9 @@ import PlayerPanel from '../PlayerPanel.jsx'
 import MoveHistory from '../MoveHistory.jsx'
 import ReasoningPanel from '../ReasoningPanel.jsx'
 import { useGameSocket } from '../../hooks/useGameSocket.js'
+import EvalBar, { EvalSummary } from '../EvalBar.jsx'
+import { useEvalBarPreference } from '../../hooks/useEvalBarPreference.js'
+import { evaluationForView, hasEvaluations } from '../../utils/evaluation.js'
 
 function resultText(result) {
   if (!result) return null
@@ -23,12 +26,14 @@ function resultText(result) {
 export default function GameDetail({ matchId, matchInfo, onBack, onStop }) {
   const state = useGameSocket(matchId)
   const { players, fen, lastMove, turn, thinking, reasoning,
-          moves, plies, invalidAttempt, result, error, phase, connStatus } = state
+          moves, plies, invalidAttempt, result, error, phase, connStatus,
+          evaluations } = state
 
   const displayError = error || matchInfo?.error
   const isOver = phase === 'over' || matchInfo?.status === 'failed'
   const [viewIndex, setViewIndex] = useState(null)
   const [flipped, setFlipped] = useState(false)
+  const [showEval, setShowEval] = useEvalBarPreference()
 
   // Auto-follow live unless user is reviewing
   useEffect(() => {
@@ -54,6 +59,8 @@ export default function GameDetail({ matchId, matchInfo, onBack, onStop }) {
   const currentPly = isLive ? null : plies[viewIndex]
   const displayFen = currentPly ? currentPly.fen_after : fen
   const displayLastMove = currentPly ? { from: currentPly.from, to: currentPly.to } : lastMove
+  const analysisOn = hasEvaluations(evaluations)
+  const displayEvaluation = evaluationForView(evaluations, plies, viewIndex)
 
   const displayReasoning = (() => {
     if (isLive) return reasoning
@@ -98,6 +105,16 @@ export default function GameDetail({ matchId, matchInfo, onBack, onStop }) {
             </span>
           )}
           <button className="btn" onClick={() => setFlipped(f => !f)} title="Flip board">⇅ Flip</button>
+          {analysisOn && (
+            <button
+              className={`btn${showEval ? ' btn-active' : ''}`}
+              onClick={() => setShowEval(v => !v)}
+              title="Toggle the Stockfish evaluation bar"
+              aria-pressed={showEval}
+            >
+              Eval
+            </button>
+          )}
           {!isOver && <button className="btn btn-stop" onClick={onStop}>Stop Tournament</button>}
         </div>
       </header>
@@ -111,7 +128,11 @@ export default function GameDetail({ matchId, matchInfo, onBack, onStop }) {
 
       <div className="game-main">
         <div className="board-col">
-          <Board fen={displayFen} lastMove={displayLastMove} flipped={flipped} />
+          <div className="board-with-eval">
+            {analysisOn && showEval && <EvalBar evaluation={displayEvaluation} flipped={flipped} />}
+            <Board fen={displayFen} lastMove={displayLastMove} flipped={flipped} />
+          </div>
+          {analysisOn && showEval && <EvalSummary evaluation={displayEvaluation} />}
         </div>
 
         <div className="sidebar">

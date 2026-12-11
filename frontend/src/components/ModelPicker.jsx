@@ -43,10 +43,17 @@ export default function ModelPicker({
     return models.filter(m => authProviders[m.provider] && m.available !== false)
   }, [models, authProviders, authReady])
 
+  // Stockfish levels get their own player mode; the LLM dropdown omits them.
+  const engineModels = useMemo(
+    () => availableModels.filter(m => m.provider === 'engine'),
+    [availableModels],
+  )
+
   // Group available models by provider for <optgroup> display
   const modelsByProvider = useMemo(() => {
     const groups = {}
     for (const m of availableModels) {
+      if (m.provider === 'engine') continue
       if (!groups[m.provider]) groups[m.provider] = []
       groups[m.provider].push(m)
     }
@@ -56,13 +63,13 @@ export default function ModelPicker({
   // Clear selections when a previously chosen model's provider is disconnected
   useEffect(() => {
     if (!authReady) return
-    if (whiteMode === 'llm' && white) {
+    if (whiteMode !== 'human' && white) {
       try {
         const wm = JSON.parse(white)
         if (!authProviders[wm.provider]) setWhite('')
       } catch { setWhite('') }
     }
-    if (blackMode === 'llm' && black) {
+    if (blackMode !== 'human' && black) {
       try {
         const bm = JSON.parse(black)
         if (!authProviders[bm.provider]) setBlack('')
@@ -413,12 +420,27 @@ export default function ModelPicker({
               <select
                 className="settings-select player-kind-select"
                 value={whiteMode}
-                onChange={e => setWhiteMode(e.target.value)}
+                onChange={e => { setWhiteMode(e.target.value); setWhite('') }}
               >
                 <option value="llm">LLM</option>
+                <option value="engine" disabled={engineModels.length === 0}>Stockfish</option>
                 <option value="human">Human</option>
               </select>
-              {whiteMode === 'llm' ? (
+              {whiteMode === 'engine' ? (
+                <>
+                  <select
+                    className="settings-select engine-level-select"
+                    value={white}
+                    onChange={e => setWhite(e.target.value)}
+                  >
+                    <option value="">Select strength...</option>
+                    {engineModels.map(m => (
+                      <option key={m.id} value={JSON.stringify(m)}>{m.name}</option>
+                    ))}
+                  </select>
+                  <p className="human-help">Strength is capped with Stockfish's UCI_Elo; "max" plays at full strength.</p>
+                </>
+              ) : whiteMode === 'llm' ? (
                 <ModelDropdown
                   large
                   value={white}
@@ -451,12 +473,27 @@ export default function ModelPicker({
               <select
                 className="settings-select player-kind-select"
                 value={blackMode}
-                onChange={e => setBlackMode(e.target.value)}
+                onChange={e => { setBlackMode(e.target.value); setBlack('') }}
               >
                 <option value="llm">LLM</option>
+                <option value="engine" disabled={engineModels.length === 0}>Stockfish</option>
                 <option value="human">Human</option>
               </select>
-              {blackMode === 'llm' ? (
+              {blackMode === 'engine' ? (
+                <>
+                  <select
+                    className="settings-select engine-level-select"
+                    value={black}
+                    onChange={e => setBlack(e.target.value)}
+                  >
+                    <option value="">Select strength...</option>
+                    {engineModels.map(m => (
+                      <option key={m.id} value={JSON.stringify(m)}>{m.name}</option>
+                    ))}
+                  </select>
+                  <p className="human-help">Strength is capped with Stockfish's UCI_Elo; "max" plays at full strength.</p>
+                </>
+              ) : blackMode === 'llm' ? (
                 <ModelDropdown
                   large
                   value={black}

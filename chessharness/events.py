@@ -118,6 +118,26 @@ class GameOverEvent:
     timestamp: datetime = field(default_factory=datetime.now)
 
 
+@dataclass(frozen=True)
+class EvaluationEvent:
+    """Engine evaluation of the position after ``ply`` half-moves.
+
+    Produced by background analysis (chessharness.analysis), never by the
+    game loop itself, so players never see it. All scores are from White's
+    point of view, like the lichess evaluation bar.
+    """
+
+    ply: int                    # 0 = starting position, 1 = after White's first move, ...
+    fen: str
+    cp: int | None              # centipawns (None when a mate score is known)
+    mate: int | None            # moves to mate; >0 White mates, <0 Black mates, 0 = checkmate on board
+    win_chance: float           # White's expected score in [0, 1]
+    depth: int = 0
+    best_move_uci: str | None = None
+    best_move_san: str | None = None
+    terminal: bool = False      # position is already game over (checkmate/stalemate/...)
+
+
 GameEvent = (
     GameStartEvent
     | TurnStartEvent
@@ -127,4 +147,5 @@ GameEvent = (
     | MoveAppliedEvent
     | CheckEvent
     | GameOverEvent
+    | EvaluationEvent
 )

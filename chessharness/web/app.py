@@ -35,9 +35,11 @@ from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
+from chessharness.analysis import GameAnalysis, PositionAnalyzer
 from chessharness.auth_store import load_auth_tokens, save_auth_tokens
 from chessharness.config import REASONING_EFFORTS, ModelEntry, ProviderConfig, load_config
 from chessharness.conv_logger import ConversationLogger
+from chessharness.events import EvaluationEvent, GameOverEvent, GameStartEvent
 from chessharness.game import run_game
 from chessharness.logging_context import CorrelationFilter
 from chessharness.players import QueuedHumanPlayer, create_player
@@ -338,6 +340,53 @@ def _provider_connected(provider_name: str) -> bool:
 def _engine_available(path: str) -> bool:
     candidate = Path(path)
     return candidate.is_file() if candidate.parent != Path(".") else shutil.which(path) is not None
+
+
+def _analysis_available(cfg=None) -> bool:
+    cfg = cfg or config
+    return cfg.stockfish.analysis.enabled and _engine_available(cfg.stockfish_path)
+
+
+def _new_game_analysis(cfg, on_evaluation) -> GameAnalysis | None:
+    """Background evaluation-bar analysis for one game, if Stockfish is available."""
+    if not _analysis_available(cfg):
+        return None
+    return GameAnalysis(PositionAnalyzer.from_config(cfg), on_evaluation, log=logger)
+
+
+def _evaluation_payload(evaluation: EvaluationEvent) -> dict:
+    return {"type": "EvaluationEvent", **dataclasses.asdict(evaluation)}
+
+
+def _evaluation_state_entry(payload: dict) -> dict:
+    return {
+        key: payload.get(key)
+        for key in (
+            "ply", "cp", "mate", "win_chance", "depth",
+            "best_move_uci", "best_move_san", "terminal",
+        )
+    }
+
+
+def _with_evaluation(state: dict, payload: dict) -> dict:
+    ply = payload.get("ply")
+    if not isinstance(ply, int):
+        return state
+    evaluations = dict(state.get("evaluations") or {})
+    evaluations[str(ply)] = _evaluation_state_entry(payload)
+    return {**state, "evaluations": evaluations}
+
+
+# Keep references to analysis drain tasks so they are not garbage collected.
+_analysis_tasks: set[asyncio.Task] = set()
+
+
+def _finish_analysis_in_background(analysis: GameAnalysis | None) -> None:
+    if analysis is None:
+        return
+    task = asyncio.create_task(analysis.finish())
+    _analysis_tasks.add(task)
+    task.add_done_callback(_analysis_tasks.discard)
 
 
 def _utc_now() -> datetime:
@@ -725,7 +774,9 @@ def get_models():
             "supports_vision": False,
             "kind": "engine",
             "available": _engine_available(profile.path),
-            "uci_elo": profile.uci_elo,
+            "uci_elo": profile.uci_elo if profile.limit_strength else None,
+            "limit_strength": profile.limit_strength,
+            "builtin": profile.builtin,
             "nodes": profile.nodes,
         }
         for profile in config.engines.values()
@@ -758,6 +809,7 @@ def get_config():
                 "name": profile.name,
                 "available": _engine_available(profile.path),
                 "uci_elo": profile.uci_elo,
+                "limit_strength": profile.limit_strength,
                 "nodes": profile.nodes,
                 "threads": profile.threads,
                 "hash_mb": profile.hash_mb,
@@ -765,6 +817,15 @@ def get_config():
             }
             for profile in config.engines.values()
         ],
+        "analysis": {
+            "enabled": config.stockfish.analysis.enabled,
+            "available": (
+                config.stockfish.analysis.enabled
+                and _engine_available(config.stockfish_path)
+            ),
+            "depth": config.stockfish.analysis.depth,
+            "time": config.stockfish.analysis.time,
+        },
     }
 
 
@@ -790,7 +851,8 @@ def get_ratings():
     # is a presentation-only seed; the durable row is created by begin_batch.
     known_ids = {row["competitor_id"] for row in rows}
     for profile in config.engines.values():
-        if profile.competitor_id in known_ids:
+        # Built-in ladder levels appear once they have played a rated game.
+        if profile.competitor_id in known_ids or profile.builtin or not profile.is_anchor:
             continue
         rows.append(
             {
@@ -868,7 +930,10 @@ def get_rating_history(competitor_id: str):
             }
         )
 
-    is_anchor = bool((competitor and competitor.is_anchor) or engine_profile is not None)
+    is_anchor = bool(
+        (competitor and competitor.is_anchor)
+        or (engine_profile is not None and engine_profile.is_anchor)
+    )
     record = _rating_records(store, projection_id).get(
         competitor_id, {"wins": 0, "draws": 0, "losses": 0}
     )
@@ -895,8 +960,8 @@ def get_rating_history(competitor_id: str):
             }
             if current
             else {
-                "rating": float(engine_profile.uci_elo),
-                "rd": config.ratings.benchmark_rd,
+                "rating": float(engine_profile.uci_elo) if is_anchor else 1500.0,
+                "rd": config.ratings.benchmark_rd if is_anchor else 350.0,
                 "volatility": 0.06,
                 "games": 0,
                 "updated_at": None,
@@ -1386,6 +1451,7 @@ class _TournamentBroadcaster:
             "reasoning": {"white": "", "black": ""},
             "moves": [],
             "plies": [],
+            "evaluations": {},
             "invalidAttempt": None,
             "result": None,
             "error": None,
@@ -1425,6 +1491,12 @@ class _TournamentBroadcaster:
         return rows
 
     def _apply_match_game_event(self, match_id: str, game_event: dict) -> None:
+        if game_event.get("type") == "EvaluationEvent":
+            # Evaluations only feed the per-match detail view.
+            game_state = self._game_state.get(match_id)
+            if game_state is not None:
+                self._game_state[match_id] = _with_evaluation(game_state, game_event)
+            return
         matches = self._tournament_state["matches"]
         match_state = dict(matches.get(match_id) or self._initial_match_state(match_id))
         game_state = dict(self._game_state.get(match_id) or self._initial_game_state())
@@ -1806,7 +1878,38 @@ class _TournamentBroadcaster:
             return True
         return False
 
+    def _observe_for_analysis(
+        self, analyses: dict[str, GameAnalysis], config, match_id: str, game_event
+    ) -> None:
+        """Start/feed/finish per-match evaluation-bar analysis."""
+        if isinstance(game_event, GameStartEvent):
+            # A rematch reuses the match id: retire the previous game's analysis.
+            _finish_analysis_in_background(analyses.pop(match_id, None))
+            analysis: GameAnalysis | None = None
+
+            async def _on_evaluation(evaluation: EvaluationEvent) -> None:
+                # Drop late results from a game that has been superseded.
+                if analyses.get(match_id) is not analysis:
+                    return
+                payload = _evaluation_payload(evaluation)
+                self._apply_match_game_event(match_id, payload)
+                await self._broadcast_game(match_id, payload)
+
+            analysis = _new_game_analysis(config, _on_evaluation)
+            if analysis is None:
+                return
+            analyses[match_id] = analysis
+
+        analysis = analyses.get(match_id)
+        if analysis is None:
+            return
+        analysis.observe(game_event)
+        if isinstance(game_event, GameOverEvent):
+            # Keep it registered so the final evaluations still publish.
+            _finish_analysis_in_background(analysis)
+
     async def _run(self, participants, config, player_factory, tournament) -> None:
+        analyses: dict[str, GameAnalysis] = {}
         try:
             rating_manager = _get_rating_manager() if config.ratings.enabled else None
             async for event in tournament.run(
@@ -1822,6 +1925,9 @@ class _TournamentBroadcaster:
                 if isinstance(event, MatchGameEvent):
                     g_payload = _to_json_dict(event.game_event)
                     await self._broadcast_game(event.match_id, g_payload)
+                    self._observe_for_analysis(
+                        analyses, config, event.match_id, event.game_event
+                    )
 
                 if isinstance(event, MatchCompleteEvent) and event.result.pgn:
                     self._pgns.append(event.result.pgn)
@@ -1836,6 +1942,9 @@ class _TournamentBroadcaster:
             self.status = {"state": "error", "detail": str(exc)}
             err = {"type": "error", "message": str(exc)}
             await self._broadcast_all(err)
+        finally:
+            for analysis in analyses.values():
+                _finish_analysis_in_background(analysis)
 
 
 _tournament_broadcaster = _TournamentBroadcaster()
@@ -1939,6 +2048,11 @@ async def tournament_start(payload: dict):
                 raise HTTPException(
                     status_code=400,
                     detail=f"Engine binary is unavailable for {profile.name!r}: {profile.path}",
+                )
+            if benchmark_mode and not profile.is_anchor:
+                raise HTTPException(
+                    status_code=400,
+                    detail="A benchmark needs a fixed-Elo engine anchor, not full strength.",
                 )
             model_entry = ModelEntry(id=profile.id, name=profile.name, supports_vision=False)
         else:
@@ -2300,6 +2414,7 @@ class _SingleGameBroadcaster:
         self._task: asyncio.Task | None = None
         self._stop_event: asyncio.Event | None = None
         self._session: _SingleGameSession | None = None
+        self._generation = 0
 
     @staticmethod
     def _initial_state() -> dict:
@@ -2313,6 +2428,7 @@ class _SingleGameBroadcaster:
             "reasoning": {"white": "", "black": ""},
             "moves": [],
             "plies": [],
+            "evaluations": {},
             "legalMoves": [],
             "awaitingHumanInput": None,
             "invalidAttempt": None,
@@ -2369,6 +2485,9 @@ class _SingleGameBroadcaster:
 
     def _apply_event(self, payload: dict) -> None:
         event_type = payload.get("type")
+        if event_type == "EvaluationEvent":
+            self._state = _with_evaluation(self._state, payload)
+            return
         if event_type == "GameStartEvent":
             self._state = {
                 **self._initial_state(),
@@ -2511,6 +2630,7 @@ class _SingleGameBroadcaster:
         self._log.clear()
         self._state = {**self._initial_state(), "phase": "playing", "error": None}
         self._session = None
+        self._generation += 1
         self._stop_event = asyncio.Event()
         self._task = asyncio.create_task(self._run(start_payload, self._stop_event))
 
@@ -2527,6 +2647,13 @@ class _SingleGameBroadcaster:
         game_id = None
         rating_update_published = False
         last_failure_kind: str | None = None
+        analysis: GameAnalysis | None = None
+        generation = self._generation
+
+        async def _on_evaluation(evaluation: EvaluationEvent) -> None:
+            # A newer game owns the board; drop late results from this one.
+            if generation == self._generation:
+                await self._broadcast(_evaluation_payload(evaluation))
 
         async def _publish_rating_update(*, suppress_errors: bool = False) -> None:
             """Publish the ledger result even when the game stream failed."""
@@ -2585,6 +2712,7 @@ class _SingleGameBroadcaster:
         try:
             session = await _build_single_game_players(start_payload)
             self._session = session
+            analysis = _new_game_analysis(session.config, _on_evaluation)
             batch_id = f"single:{uuid4()}"
             game_id = str(uuid4())
             if config.ratings.enabled:
@@ -2616,6 +2744,8 @@ class _SingleGameBroadcaster:
                     # the source classification of a later infrastructure error.
                     last_failure_kind = None
                 await self._broadcast(payload)
+                if analysis is not None:
+                    analysis.observe(event)
 
             await _publish_rating_update()
         except Exception as exc:
@@ -2676,6 +2806,7 @@ class _SingleGameBroadcaster:
                     }
                 )
         finally:
+            _finish_analysis_in_background(analysis)
             if session is not None:
                 await close_players_bounded(
                     (session.white_player, session.black_player),

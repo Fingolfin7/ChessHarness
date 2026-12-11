@@ -49,6 +49,22 @@ engines:
     threads: 1
     hash_mb: 64
 
+# Built-in Stockfish player levels and the evaluation bar. Every key is optional.
+stockfish:
+  # Engine binary for built-in levels and analysis. Defaults to the first
+  # engines: profile's path, else "stockfish" on PATH.
+  # path: "stockfish"
+  # Player levels added next to the engines: profiles above (skipping levels a
+  # profile already covers). "max" is full strength. Use [] to disable.
+  levels: [1320, 1600, 2000, 2400, 2800, max]
+  analysis:
+    # Background full-strength analysis that drives the lichess-style eval bar.
+    enabled: true
+    depth: 18     # stop at this depth or after `time` seconds, whichever is first
+    time: 1.0
+    threads: 1
+    hash_mb: 64
+
 ratings:
   enabled: true
   database_path: "./data/ratings.sqlite3"

@@ -3,6 +3,7 @@ import ModelPicker from '../components/ModelPicker.jsx'
 import GameView from '../components/GameView.jsx'
 import { useAppContext } from '../context/AppContext.jsx'
 import { applyGameFailure } from '../utils/gameFailure.js'
+import { applyEvaluation } from '../utils/evaluation.js'
 
 const INITIAL_STATE = {
   phase: 'setup',
@@ -14,6 +15,7 @@ const INITIAL_STATE = {
   reasoning: { white: '', black: '' },
   moves: [],
   plies: [],
+  evaluations: {},
   legalMoves: [],
   awaitingHumanInput: null,
   invalidAttempt: null,
@@ -51,6 +53,7 @@ function applyEvent(state, event) {
         reasoning: event.reasoning ?? { white: '', black: '' },
         moves: event.moves ?? [],
         plies: event.plies ?? [],
+        evaluations: event.evaluations ?? {},
         legalMoves: event.legalMoves ?? [],
         awaitingHumanInput: event.awaitingHumanInput ?? null,
         invalidAttempt: event.invalidAttempt ?? null,
@@ -145,6 +148,9 @@ function applyEvent(state, event) {
 
     case 'CheckEvent':
       return state
+
+    case 'EvaluationEvent':
+      return { ...state, evaluations: applyEvaluation(state.evaluations, event) }
 
     case 'GameOverEvent':
       return {

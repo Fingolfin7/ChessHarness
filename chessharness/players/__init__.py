@@ -59,6 +59,7 @@ def create_player(
                 node_limit=profile.nodes,
                 threads=profile.threads,
                 hash_mb=profile.hash_mb,
+                limit_strength=profile.limit_strength,
                 competitor_id=profile.competitor_id,
             )
         case _:

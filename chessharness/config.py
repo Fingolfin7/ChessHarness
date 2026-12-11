@@ -53,7 +53,11 @@ class ProviderConfig:
 
 @dataclass(frozen=True)
 class EngineProfile:
-    """A reproducible UCI engine benchmark profile."""
+    """A reproducible UCI engine profile (player and/or rating anchor).
+
+    ``limit_strength=False`` plays at full strength: ``uci_elo`` is then
+    ignored and the profile is not a fixed rating anchor.
+    """
 
     id: str = "stockfish-1600"
     name: str = "Stockfish 1600"
@@ -62,18 +66,102 @@ class EngineProfile:
     nodes: int = 100_000
     threads: int = 1
     hash_mb: int = 64
+    limit_strength: bool = True
+    builtin: bool = field(default=False, compare=False)
 
     @property
     def competitor_id(self) -> str:
+        strength = f"uci-{self.uci_elo}" if self.limit_strength else "full"
         return (
-            f"engine:stockfish:{self.id}:uci-{self.uci_elo}:"
+            f"engine:stockfish:{self.id}:{strength}:"
             f"nodes-{self.nodes}:threads-{self.threads}:hash-{self.hash_mb}"
         )
 
+    @property
+    def is_anchor(self) -> bool:
+        """Only strength-limited profiles have a known nominal rating."""
+        return self.limit_strength
+
+
+# Built-in Stockfish ladder, similar to lichess's computer levels.  Stockfish's
+# UCI_Elo floor is 1320, so the ladder starts there; "max" is full strength.
+DEFAULT_STOCKFISH_LEVELS: tuple[int | str, ...] = (1320, 1600, 2000, 2400, 2800, "max")
+_FULL_STRENGTH_NODES = 2_000_000
+
+
+@dataclass(frozen=True)
+class AnalysisConfig:
+    """Background Stockfish analysis that drives the evaluation bar."""
+
+    enabled: bool = True
+    depth: int = 18
+    time: float = 1.0   # seconds per position (whichever of depth/time is hit first)
+    threads: int = 1
+    hash_mb: int = 64
+
+
+@dataclass(frozen=True)
+class StockfishConfig:
+    # None = reuse the first configured engine profile's path, else "stockfish".
+    path: str | None = None
+    levels: tuple[int | str, ...] = DEFAULT_STOCKFISH_LEVELS
+    nodes: int = 100_000
+    analysis: AnalysisConfig = field(default_factory=AnalysisConfig)
+
+
+def stockfish_level_profile(level: int | str, path: str, nodes: int = 100_000) -> EngineProfile:
+    """Build a built-in ladder profile for ``level`` (an Elo or "max")."""
+    if isinstance(level, str) and level.strip().lower() in {"max", "full"}:
+        return EngineProfile(
+            id="stockfish-max",
+            name="Stockfish (max)",
+            path=path,
+            uci_elo=3190,
+            nodes=_FULL_STRENGTH_NODES,
+            limit_strength=False,
+            builtin=True,
+        )
+    elo = int(level)
+    return EngineProfile(
+        id=f"stockfish-{elo}",
+        name=f"Stockfish ({elo})",
+        path=path,
+        uci_elo=elo,
+        nodes=nodes,
+        builtin=True,
+    )
+
+
+def _merge_stockfish_levels(
+    engines: dict[str, EngineProfile], stockfish: StockfishConfig
+) -> dict[str, EngineProfile]:
+    """Append the built-in ladder, skipping levels a configured profile covers."""
+    merged = dict(engines)
+    path = resolve_stockfish_path(engines, stockfish)
+    for level in stockfish.levels:
+        profile = stockfish_level_profile(level, path, stockfish.nodes)
+        covered = any(
+            existing.limit_strength == profile.limit_strength
+            and (not profile.limit_strength or existing.uci_elo == profile.uci_elo)
+            for existing in merged.values()
+        )
+        if profile.id in merged or covered:
+            continue
+        merged[profile.id] = profile
+    return merged
+
+
+def resolve_stockfish_path(
+    engines: dict[str, EngineProfile], stockfish: StockfishConfig
+) -> str:
+    if stockfish.path:
+        return stockfish.path
+    configured = next((p for p in engines.values() if not p.builtin), None)
+    return configured.path if configured else "stockfish"
+
 
 def _default_engines() -> dict[str, EngineProfile]:
-    profile = EngineProfile()
-    return {profile.id: profile}
+    return _merge_stockfish_levels({}, StockfishConfig())
 
 
 @dataclass(frozen=True)
@@ -92,6 +180,12 @@ class Config:
     providers: dict[str, ProviderConfig]
     engines: dict[str, EngineProfile] = field(default_factory=_default_engines)
     ratings: RatingConfig = field(default_factory=RatingConfig)
+    stockfish: StockfishConfig = field(default_factory=StockfishConfig)
+
+    @property
+    def stockfish_path(self) -> str:
+        """Engine binary used for analysis (evaluation bar)."""
+        return resolve_stockfish_path(self.engines, self.stockfish)
 
     @property
     def pgn_dir_path(self) -> Path:
@@ -167,20 +261,45 @@ def load_config(path: str | Path = "config.yaml") -> Config:
                 base_url=prov_raw.get("base_url"),
             )
 
+        stockfish_raw = raw.get("stockfish") or {}
+        analysis_raw = stockfish_raw.get("analysis") or {}
+        levels_raw = stockfish_raw.get("levels", DEFAULT_STOCKFISH_LEVELS)
+        stockfish = StockfishConfig(
+            path=(str(stockfish_raw["path"]).strip() or None)
+            if stockfish_raw.get("path")
+            else None,
+            levels=tuple(_parse_stockfish_level(level) for level in (levels_raw or ())),
+            nodes=int(stockfish_raw.get("nodes", 100_000)),
+            analysis=AnalysisConfig(
+                enabled=bool(analysis_raw.get("enabled", True)),
+                depth=int(analysis_raw.get("depth", 18)),
+                time=float(analysis_raw.get("time", 1.0)),
+                threads=int(analysis_raw.get("threads", 1)),
+                hash_mb=int(analysis_raw.get("hash_mb", 64)),
+            ),
+        )
+
         engines_raw = raw.get("engines")
-        engines = _default_engines() if engines_raw is None else {}
+        engines: dict[str, EngineProfile] = {}
         for profile_id, engine_raw in (engines_raw or {}).items():
             engine_raw = engine_raw or {}
+            limit_strength = bool(engine_raw.get("limit_strength", True))
             profile = EngineProfile(
                 id=str(profile_id),
                 name=str(engine_raw.get("name", profile_id)),
                 path=str(engine_raw.get("path", "stockfish")),
                 uci_elo=int(engine_raw.get("uci_elo", 1600)),
-                nodes=int(engine_raw.get("nodes", 100_000)),
+                nodes=int(
+                    engine_raw.get(
+                        "nodes", 100_000 if limit_strength else _FULL_STRENGTH_NODES
+                    )
+                ),
                 threads=int(engine_raw.get("threads", 1)),
                 hash_mb=int(engine_raw.get("hash_mb", 64)),
+                limit_strength=limit_strength,
             )
             engines[profile.id] = profile
+        engines = _merge_stockfish_levels(engines, stockfish)
 
         ratings_raw = raw.get("ratings") or {}
         ratings = RatingConfig(
@@ -197,6 +316,7 @@ def load_config(path: str | Path = "config.yaml") -> Config:
             providers=providers,
             engines=engines,
             ratings=ratings,
+            stockfish=stockfish,
         )
         _validate(config)
         return config
@@ -220,12 +340,31 @@ def _validate(config: Config) -> None:
             raise ValueError("engine uci_elo must be >= 1")
         if profile.nodes < 1 or profile.threads < 1 or profile.hash_mb < 1:
             raise ValueError("engine nodes, threads, and hash_mb must be >= 1")
+    analysis = config.stockfish.analysis
+    if analysis.depth < 1 or analysis.time <= 0:
+        raise ValueError("stockfish.analysis depth must be >= 1 and time > 0")
+    if analysis.threads < 1 or analysis.hash_mb < 1:
+        raise ValueError("stockfish.analysis threads and hash_mb must be >= 1")
     if config.ratings.tau <= 0:
         raise ValueError("ratings.tau must be > 0")
     if config.ratings.benchmark_rd <= 0:
         raise ValueError("ratings.benchmark_rd must be > 0")
     # Providers and their model lists are now optional in config.yaml.
     # Connections and model discovery are handled at runtime via the web UI.
+
+
+def _parse_stockfish_level(value: object) -> int | str:
+    if isinstance(value, str) and value.strip().lower() in {"max", "full"}:
+        return "max"
+    try:
+        level = int(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        raise ValueError(
+            f"stockfish.levels entries must be an Elo number or 'max', got {value!r}"
+        ) from None
+    if level < 1:
+        raise ValueError("stockfish.levels Elo values must be >= 1")
+    return level
 
 
 def _parse_supports_vision(value: object) -> bool | None:

@@ -13,6 +13,8 @@ I got the idea to make it after watching GothamChess's series where he makes AI 
 - **Multi-provider** — OpenAI/Codex, Google Gemini, Anthropic (API or Claude Code subscription), GitHub Copilot Chat, OpenRouter
 - **Rich context per turn** — FEN + ASCII board, or PNG image for vision models; per-player chat history so models can plan across turns; optional valid-move injection ([details](docs/context-handling.md))
 - **Live reasoning panel** — see each model's chain-of-thought as it streams in
+- **Play Stockfish** — pick Stockfish at 1320–2800 Elo or full strength as a player in games and tournaments
+- **Evaluation bar** — a lichess-style Stockfish eval bar (with depth and best move) follows every game, including move-by-move review
 - **Move history** — click any move to replay the game from that position
 - **Tournament formats** — knockout brackets with configurable draw handling, or double round robins with live standings
 - **PGN export** — optionally annotated with model reasoning
@@ -166,6 +168,46 @@ official human/FIDE rating. A profile must point to a UCI binary that supports
 `UCI_LimitStrength`, `UCI_Elo`, `Threads`, and `Hash`.
 Treat the profile ID as versioned: for example, change `stockfish-18-1600` when
 upgrading the engine binary so historical results retain their original anchor.
+
+### Playing Stockfish and the evaluation bar
+
+Once Stockfish is installed, choose **Stockfish** as a player type in the game
+setup (next to LLM and Human) and pick a strength. Tournament setup lists the
+same levels under **STOCKFISH**, and the CLI pickers include them too. Built-in
+levels are added next to any `engines:` profiles, skipping levels a profile
+already covers:
+
+| Level | How it plays |
+|---|---|
+| `Stockfish (1320)` … `Stockfish (2800)` | `UCI_LimitStrength` + `UCI_Elo`, 100k nodes per move; rated as fixed anchors |
+| `Stockfish (max)` | Full strength, 2M nodes per move; rated like any other competitor |
+
+Every web game (single games and tournament matches) is also analysed by a
+separate full-strength Stockfish process that never talks to the players. Each
+position's evaluation streams to the browser and drives a lichess-style bar
+beside the board, plus a line with the score, search depth and best move.
+Scores are from White's point of view, the bar uses lichess's win-chance curve,
+and stepping back through the move list shows the evaluation for that move. The
+**Eval** button hides or shows the bar, and the choice is remembered per browser.
+Analysis that falls behind (for example engine-vs-engine blitz) searches older
+positions shallowly so the bar stays close to live.
+
+Everything is optional and configurable:
+
+```yaml
+stockfish:
+  path: "stockfish"            # default: the first engines: profile's path, else "stockfish"
+  levels: [1320, 1600, 2000, 2400, 2800, max]   # [] disables the built-in levels
+  nodes: 100000                # node budget for strength-limited levels
+  analysis:
+    enabled: true              # false turns the evaluation bar off
+    depth: 18                  # per position: stop at this depth...
+    time: 1.0                  # ...or after this many seconds, whichever comes first
+    threads: 1
+    hash_mb: 64
+```
+
+An `engines:` profile can also play at full strength with `limit_strength: false`.
 
 ## Configuration
 

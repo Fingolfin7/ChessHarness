@@ -3,6 +3,9 @@ import Board from './Board.jsx'
 import PlayerPanel from './PlayerPanel.jsx'
 import MoveHistory from './MoveHistory.jsx'
 import ReasoningPanel from './ReasoningPanel.jsx'
+import EvalBar, { EvalSummary } from './EvalBar.jsx'
+import { useEvalBarPreference } from '../hooks/useEvalBarPreference.js'
+import { evaluationForView, hasEvaluations } from '../utils/evaluation.js'
 
 function resultText(result) {
   if (!result) return null
@@ -15,10 +18,12 @@ export default function GameView({ state, onStop, onNewGame, onRematch, onSubmit
   const {
     players, fen, lastMove, turn, thinking, reasoning, moves,
     plies, awaitingHumanInput, invalidAttempt, result, error, phase,
+    evaluations,
   } = state
   const isOver = phase === 'over'
   const [viewIndex, setViewIndex] = useState(null)
   const [flipped, setFlipped] = useState(false)
+  const [showEval, setShowEval] = useEvalBarPreference()
 
   useEffect(() => {
     if (viewIndex === null) return
@@ -49,6 +54,8 @@ export default function GameView({ state, onStop, onNewGame, onRematch, onSubmit
 
   const displayFen = currentPly ? currentPly.fen_after : fen
   const displayLastMove = currentPly ? { from: currentPly.from, to: currentPly.to } : lastMove
+  const analysisOn = hasEvaluations(evaluations)
+  const displayEvaluation = evaluationForView(evaluations, plies, viewIndex)
 
   const displayReasoning = (() => {
     if (isLive) return reasoning
@@ -91,6 +98,16 @@ export default function GameView({ state, onStop, onNewGame, onRematch, onSubmit
       <header className="game-header">
         <div className="header-controls">
           <button className="btn" onClick={() => setFlipped(f => !f)} title="Flip board">Flip</button>
+          {analysisOn && (
+            <button
+              className={`btn${showEval ? ' btn-active' : ''}`}
+              onClick={() => setShowEval(v => !v)}
+              title="Toggle the Stockfish evaluation bar"
+              aria-pressed={showEval}
+            >
+              Eval
+            </button>
+          )}
           {!isOver && <button className="btn btn-stop" onClick={onStop}>Stop Game</button>}
           {isOver && <button className="btn btn-rematch" onClick={onRematch}>Rematch</button>}
           {isOver && <button className="btn btn-new" onClick={onNewGame}>New Game</button>}
@@ -106,13 +123,17 @@ export default function GameView({ state, onStop, onNewGame, onRematch, onSubmit
 
       <div className="game-main">
         <div className="board-col">
-          <Board
-            fen={displayFen}
-            lastMove={displayLastMove}
-            flipped={flipped}
-            interactive={boardInteractive}
-            onMove={handleBoardMove}
-          />
+          <div className="board-with-eval">
+            {analysisOn && showEval && <EvalBar evaluation={displayEvaluation} flipped={flipped} />}
+            <Board
+              fen={displayFen}
+              lastMove={displayLastMove}
+              flipped={flipped}
+              interactive={boardInteractive}
+              onMove={handleBoardMove}
+            />
+          </div>
+          {analysisOn && showEval && <EvalSummary evaluation={displayEvaluation} />}
         </div>
 
         <div className="sidebar">

@@ -2,6 +2,7 @@ const PROVIDER_LABELS = {
   openai_chatgpt: 'OPENAI_CODEX',
   copilot_chat: 'GITHUB_COPILOT',
   claude_code: 'CLAUDE_CODE',
+  engine: 'STOCKFISH',
 }
 
 export function providerLabel(provider) {

@@ -147,6 +147,24 @@ class EnginePlayerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(protocol.configure_calls), 1)
         self.assertEqual(len(protocol.play_calls), 2)
 
+    async def test_full_strength_disables_elo_limit_and_is_not_an_anchor(self) -> None:
+        protocol = _FakeProtocol(options=_options(elo_min=1400, elo_max=2000))
+        factory = _FakeFactory(protocol)
+        player = EnginePlayer(
+            "SF max", uci_elo=3190, limit_strength=False, engine_factory=factory
+        )
+
+        response = await player.get_move(_state())
+
+        self.assertEqual(
+            protocol.configure_calls,
+            [{"UCI_LimitStrength": False, "Threads": 1, "Hash": 64}],
+        )
+        self.assertFalse(player.is_rating_anchor)
+        self.assertIsNone(player.anchor_rating)
+        self.assertIsNone(response.provider_metadata["uci_elo"])
+        self.assertFalse(response.provider_metadata["limit_strength"])
+
     async def test_rejects_elo_outside_engine_advertised_range_and_cleans_up(self) -> None:
         protocol = _FakeProtocol(options=_options(elo_min=1400, elo_max=2000))
         factory = _FakeFactory(protocol)

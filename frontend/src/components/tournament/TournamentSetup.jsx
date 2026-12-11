@@ -111,7 +111,11 @@ export default function TournamentSetup() {
     const model = availableModels.find(
       item => `llm:${item.provider}:${item.id}` === competitorId,
     )
-    const anchor = availableModels.find(item => item.provider === 'engine')
+    // Prefer an explicitly configured anchor, then the 1600 ladder level.
+    const engines = availableModels.filter(item => item.provider === 'engine' && item.limit_strength !== false)
+    const anchor = engines.find(item => !item.builtin)
+      ?? engines.find(item => item.uci_elo === 1600)
+      ?? engines[0]
     if (!model || !anchor) {
       setError('The selected model or Stockfish benchmark is not currently available.')
       benchmarkApplied.current = true

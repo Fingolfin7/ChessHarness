@@ -19,7 +19,8 @@ class EnginePlayer(Player):
     """A lazily started, reusable UCI engine player.
 
     ``uci_elo`` is the engine's advertised UCI strength target rather than a
-    claim about a human/FIDE rating. Search work is fixed by node count so a
+    claim about a human/FIDE rating. With ``limit_strength=False`` the engine
+    plays at full strength and ``uci_elo`` is ignored. Search work is fixed by node count so a
     benchmark does not change merely because the host is temporarily busy.
 
     ``engine_factory`` is injectable to allow tests and alternative UCI
@@ -33,6 +34,7 @@ class EnginePlayer(Player):
         "Threads",
         "Hash",
     )
+    _FULL_STRENGTH_OPTIONS = ("Threads", "Hash")
 
     def __init__(
         self,
@@ -43,6 +45,7 @@ class EnginePlayer(Player):
         threads: int = 1,
         hash_mb: int = 64,
         *,
+        limit_strength: bool = True,
         competitor_id: str | None = None,
         engine_factory: EngineFactory | None = None,
     ) -> None:
@@ -61,9 +64,11 @@ class EnginePlayer(Player):
         self._node_limit = node_limit
         self._threads = threads
         self._hash_mb = hash_mb
+        self._limit_strength = limit_strength
         self._engine_factory = engine_factory or chess.engine.popen_uci
-        self.is_rating_anchor = True
-        self.anchor_rating = float(uci_elo)
+        # Only a strength-limited engine has a known nominal rating to anchor on.
+        self.is_rating_anchor = limit_strength
+        self.anchor_rating = float(uci_elo) if limit_strength else None
 
         self._transport: Any | None = None
         self._protocol: Any | None = None
@@ -112,36 +117,40 @@ class EnginePlayer(Player):
         self._protocol = protocol
         try:
             options = self._canonical_options(protocol.options)
-            missing = [name for name in self._REQUIRED_OPTIONS if name not in options]
+            required = (
+                self._REQUIRED_OPTIONS
+                if self._limit_strength
+                else self._FULL_STRENGTH_OPTIONS
+            )
+            missing = [name for name in required if name not in options]
             if missing:
                 raise chess.engine.EngineError(
                     "UCI engine is missing required option(s): " + ", ".join(missing)
                 )
 
-            elo_option = options["UCI_Elo"]
-            elo_min = elo_option.min
-            elo_max = elo_option.max
-            if elo_min is not None and self._uci_elo < elo_min:
-                raise ValueError(
-                    f"uci_elo {self._uci_elo} is below the engine minimum {elo_min}"
-                )
-            if elo_max is not None and self._uci_elo > elo_max:
-                raise ValueError(
-                    f"uci_elo {self._uci_elo} is above the engine maximum {elo_max}"
-                )
+            settings: dict[str, object] = {}
+            if self._limit_strength:
+                elo_option = options["UCI_Elo"]
+                elo_min = elo_option.min
+                elo_max = elo_option.max
+                if elo_min is not None and self._uci_elo < elo_min:
+                    raise ValueError(
+                        f"uci_elo {self._uci_elo} is below the engine minimum {elo_min}"
+                    )
+                if elo_max is not None and self._uci_elo > elo_max:
+                    raise ValueError(
+                        f"uci_elo {self._uci_elo} is above the engine maximum {elo_max}"
+                    )
+                settings.update({"UCI_LimitStrength": True, "UCI_Elo": self._uci_elo})
+            elif "UCI_LimitStrength" in options:
+                settings["UCI_LimitStrength"] = False
 
             # Let python-chess validate the remaining spin-option ranges using
             # the exact option definitions advertised by this engine.
             options["Threads"].parse(self._threads)
             options["Hash"].parse(self._hash_mb)
-            await protocol.configure(
-                {
-                    "UCI_LimitStrength": True,
-                    "UCI_Elo": self._uci_elo,
-                    "Threads": self._threads,
-                    "Hash": self._hash_mb,
-                }
-            )
+            settings.update({"Threads": self._threads, "Hash": self._hash_mb})
+            await protocol.configure(settings)
         except BaseException:
             await self._discard_engine(transport, protocol)
             self._transport = None
@@ -166,7 +175,8 @@ class EnginePlayer(Player):
             "engine_name": engine_id.get("name", self.name),
             "engine_author": engine_id.get("author", ""),
             "engine_path": self._engine_path,
-            "uci_elo": self._uci_elo,
+            "uci_elo": self._uci_elo if self._limit_strength else None,
+            "limit_strength": self._limit_strength,
             "node_limit": self._node_limit,
             "threads": self._threads,
             "hash_mb": self._hash_mb,

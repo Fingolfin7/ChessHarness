@@ -11,6 +11,7 @@
 
 import { useReducer, useMemo } from 'react'
 import { useReconnectingWebSocket } from './useReconnectingWebSocket.js'
+import { applyEvaluation } from '../utils/evaluation.js'
 
 const INITIAL_STATE = {
   phase: 'playing',
@@ -22,6 +23,7 @@ const INITIAL_STATE = {
   reasoning: { white: '', black: '' },
   moves: [],
   plies: [],
+  evaluations: {},
   invalidAttempt: null,
   result: null,
   error: null,
@@ -53,6 +55,7 @@ function applyEvent(state, event) {
         reasoning: event.reasoning ?? { white: '', black: '' },
         moves: event.moves ?? [],
         plies: event.plies ?? [],
+        evaluations: event.evaluations ?? {},
         invalidAttempt: event.invalidAttempt ?? null,
         result: event.result ?? null,
         error: event.error ?? null,
@@ -109,6 +112,8 @@ function applyEvent(state, event) {
       }
     case 'CheckEvent':
       return state
+    case 'EvaluationEvent':
+      return { ...state, evaluations: applyEvaluation(state.evaluations, event) }
     case 'GameOverEvent':
       return { ...state, phase: 'over', thinking: false,
                result: { result: event.result, reason: event.reason,
