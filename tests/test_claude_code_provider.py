@@ -172,3 +172,34 @@ class ClaudeCodeFactoryTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_subscription_env_drops_credentials_and_parent_claude_session() -> None:
+    from unittest.mock import patch as _patch
+
+    from chessharness.providers.claude_code import subscription_env
+
+    inherited = {
+        "ANTHROPIC_API_KEY": "sk-test",
+        "CLAUDECODE": "1",
+        "CLAUDE_CODE_SESSION_ID": "abc",
+        "CLAUDE_CODE_CHILD_SESSION": "1",
+        "CLAUDE_CODE_MESSAGING_TOKEN": "secret",
+        "CLAUDE_CODE_ENTRYPOINT": "sdk-ts",
+        "CLAUDE_CONFIG_DIR": "C:/claude-config",
+        "PATH": os.environ.get("PATH", ""),
+    }
+    with _patch.dict(os.environ, inherited, clear=True):
+        env = subscription_env()
+
+    assert env["CLAUDE_CONFIG_DIR"] == "C:/claude-config"
+    assert "PATH" in env
+    for key in (
+        "ANTHROPIC_API_KEY",
+        "CLAUDECODE",
+        "CLAUDE_CODE_SESSION_ID",
+        "CLAUDE_CODE_CHILD_SESSION",
+        "CLAUDE_CODE_MESSAGING_TOKEN",
+        "CLAUDE_CODE_ENTRYPOINT",
+    ):
+        assert key not in env

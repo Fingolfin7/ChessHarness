@@ -56,6 +56,28 @@ CLI_PATH_ENV = "CHESSHARNESS_CLAUDE_CLI"
 # Credentials that would make the CLI bill the API instead of the subscription.
 _API_CREDENTIAL_ENV_VARS = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN")
 
+# Variables a running Claude Code session sets for its own child processes.
+# If ChessHarness is started from inside Claude Code (a terminal or agent), the
+# `claude -p` players would otherwise believe they are nested in that session
+# (and receive its session id and messaging token). User settings such as
+# CLAUDE_CONFIG_DIR are deliberately kept.
+_SESSION_ENV_VARS = (
+    "CLAUDECODE",
+    "CLAUDE_PID",
+    "CLAUDE_EFFORT",
+    "CLAUDE_AGENT_SDK_VERSION",
+    "CLAUDE_CODE_ENTRYPOINT",
+    "CLAUDE_CODE_EXECPATH",
+    "CLAUDE_CODE_SSE_PORT",
+    "CLAUDE_CODE_TASK_LIST_ID",
+    "CLAUDE_CODE_STARTER_READS_FOLDER_SETTINGS",
+)
+_SESSION_ENV_PREFIXES = (
+    "CLAUDE_CODE_SESSION",
+    "CLAUDE_CODE_CHILD_",
+    "CLAUDE_CODE_MESSAGING_",
+)
+
 _EOF = object()
 
 
@@ -68,10 +90,12 @@ def find_claude_cli() -> str | None:
 
 
 def subscription_env() -> dict[str, str]:
-    """Environment for CLI subprocesses with API credentials removed."""
+    """Environment for CLI subprocesses: no API credentials, no parent session."""
     env = dict(os.environ)
-    for key in _API_CREDENTIAL_ENV_VARS:
+    for key in (*_API_CREDENTIAL_ENV_VARS, *_SESSION_ENV_VARS):
         env.pop(key, None)
+    for key in [k for k in env if k.startswith(_SESSION_ENV_PREFIXES)]:
+        del env[key]
     return env
 
 
