@@ -3,16 +3,19 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable, Callable, Mapping
+import threading
+from collections.abc import Callable, Mapping
 from typing import Any
 
 import chess
 import chess.engine
 
 from chessharness.players.base import GameState, MoveResponse, Player
+from chessharness.uci import popen_uci_engine
 
 
-EngineFactory = Callable[[str], Awaitable[tuple[Any, Any]]]
+# Returns a started, synchronous engine with the chess.engine.SimpleEngine API.
+EngineFactory = Callable[[str], Any]
 
 
 class EnginePlayer(Player):
@@ -23,9 +26,17 @@ class EnginePlayer(Player):
     plays at full strength and ``uci_elo`` is ignored. Search work is fixed by node count so a
     benchmark does not change merely because the host is temporarily busy.
 
+    The engine runs through python-chess's thread-backed ``SimpleEngine``
+    rather than an asyncio subprocess. Cancelling or shutting down the event
+    loop while an asyncio subprocess is being launched hangs forever on
+    Windows' Proactor loop (and selector loops, such as Uvicorn's reload
+    worker, cannot launch one at all). With ``SimpleEngine`` the engine owns its
+    own loop on a background thread, blocking calls run via
+    :func:`asyncio.to_thread`, and :meth:`close` never blocks.
+
     ``engine_factory`` is injectable to allow tests and alternative UCI
-    launchers. It must have the same async return shape as
-    :func:`chess.engine.popen_uci`.
+    launchers. It must have the same return shape as
+    :meth:`chess.engine.SimpleEngine.popen_uci` (see :mod:`chessharness.uci`).
     """
 
     _REQUIRED_OPTIONS = (
@@ -65,16 +76,18 @@ class EnginePlayer(Player):
         self._threads = threads
         self._hash_mb = hash_mb
         self._limit_strength = limit_strength
-        self._engine_factory = engine_factory or chess.engine.popen_uci
+        self._engine_factory = engine_factory or popen_uci_engine
         # Only a strength-limited engine has a known nominal rating to anchor on.
         self.is_rating_anchor = limit_strength
         self.anchor_rating = float(uci_elo) if limit_strength else None
 
-        self._transport: Any | None = None
-        self._protocol: Any | None = None
-        # UCI protocols are stateful. This lock both makes lazy startup safe
-        # and prevents concurrent play/close operations on one process.
-        self._lifecycle_lock = asyncio.Lock()
+        self._engine: Any | None = None
+        # Bumped by close(): an engine that finishes starting after a close
+        # belongs to a dead generation and is shut down instead of kept.
+        self._generation = 0
+        self._state_lock = threading.Lock()   # guards _engine/_generation across threads
+        # UCI engines are stateful: one search (and lazy startup) at a time.
+        self._move_lock = asyncio.Lock()
 
     async def get_move(
         self,
@@ -84,80 +97,94 @@ class EnginePlayer(Player):
         del chunk_queue  # Engines produce a completed move, not text chunks.
         board = chess.Board(state.fen)
 
-        async with self._lifecycle_lock:
-            protocol = await self._ensure_engine()
-            result = await protocol.play(
+        async with self._move_lock:
+            # If this coroutine is cancelled, the worker thread finishes (or is
+            # cut short by close()) on its own; nothing here can hang.
+            engine = await asyncio.to_thread(self._ensure_engine_sync)
+            result = await asyncio.to_thread(
+                engine.play,
                 board,
                 chess.engine.Limit(nodes=self._node_limit),
                 info=chess.engine.INFO_BASIC,
             )
 
-            if result.move is None:
-                raise chess.engine.EngineError(
-                    f"UCI engine {self.name!r} did not return a move"
-                )
+        if result.move is None:
+            raise chess.engine.EngineError(
+                f"UCI engine {self.name!r} did not return a move"
+            )
 
-            move = result.move.uci()
-            metadata = self._metadata(protocol, result.info)
-
+        move = result.move.uci()
         return MoveResponse(
             raw=move,
             move=move,
             reasoning="",
-            provider_metadata=metadata,
+            provider_metadata=self._metadata(engine, result.info),
         )
 
-    async def _ensure_engine(self) -> Any:
-        """Start and configure the engine. Caller must hold the lifecycle lock."""
-        if self._protocol is not None:
-            return self._protocol
+    def _ensure_engine_sync(self) -> Any:
+        """Start and configure the engine (runs in a worker thread)."""
+        with self._state_lock:
+            if self._engine is not None:
+                return self._engine
+            generation = self._generation
 
-        transport, protocol = await self._engine_factory(self._engine_path)
-        self._transport = transport
-        self._protocol = protocol
+        engine = self._engine_factory(self._engine_path)
         try:
-            options = self._canonical_options(protocol.options)
-            required = (
-                self._REQUIRED_OPTIONS
-                if self._limit_strength
-                else self._FULL_STRENGTH_OPTIONS
-            )
-            missing = [name for name in required if name not in options]
-            if missing:
-                raise chess.engine.EngineError(
-                    "UCI engine is missing required option(s): " + ", ".join(missing)
-                )
-
-            settings: dict[str, object] = {}
-            if self._limit_strength:
-                elo_option = options["UCI_Elo"]
-                elo_min = elo_option.min
-                elo_max = elo_option.max
-                if elo_min is not None and self._uci_elo < elo_min:
-                    raise ValueError(
-                        f"uci_elo {self._uci_elo} is below the engine minimum {elo_min}"
-                    )
-                if elo_max is not None and self._uci_elo > elo_max:
-                    raise ValueError(
-                        f"uci_elo {self._uci_elo} is above the engine maximum {elo_max}"
-                    )
-                settings.update({"UCI_LimitStrength": True, "UCI_Elo": self._uci_elo})
-            elif "UCI_LimitStrength" in options:
-                settings["UCI_LimitStrength"] = False
-
-            # Let python-chess validate the remaining spin-option ranges using
-            # the exact option definitions advertised by this engine.
-            options["Threads"].parse(self._threads)
-            options["Hash"].parse(self._hash_mb)
-            settings.update({"Threads": self._threads, "Hash": self._hash_mb})
-            await protocol.configure(settings)
+            self._configure_sync(engine)
         except BaseException:
-            await self._discard_engine(transport, protocol)
-            self._transport = None
-            self._protocol = None
+            engine.close()
             raise
 
-        return protocol
+        with self._state_lock:
+            if generation != self._generation:
+                # close() ran while the engine was starting up.
+                engine.close()
+                raise chess.engine.EngineTerminatedError(
+                    f"UCI engine {self.name!r} was closed during startup"
+                )
+            if self._engine is not None:
+                # A concurrent startup (after a cancelled move) won the race.
+                engine.close()
+                return self._engine
+            self._engine = engine
+        return engine
+
+    def _configure_sync(self, engine: Any) -> None:
+        options = self._canonical_options(engine.options)
+        required = (
+            self._REQUIRED_OPTIONS
+            if self._limit_strength
+            else self._FULL_STRENGTH_OPTIONS
+        )
+        missing = [name for name in required if name not in options]
+        if missing:
+            raise chess.engine.EngineError(
+                "UCI engine is missing required option(s): " + ", ".join(missing)
+            )
+
+        settings: dict[str, object] = {}
+        if self._limit_strength:
+            elo_option = options["UCI_Elo"]
+            elo_min = elo_option.min
+            elo_max = elo_option.max
+            if elo_min is not None and self._uci_elo < elo_min:
+                raise ValueError(
+                    f"uci_elo {self._uci_elo} is below the engine minimum {elo_min}"
+                )
+            if elo_max is not None and self._uci_elo > elo_max:
+                raise ValueError(
+                    f"uci_elo {self._uci_elo} is above the engine maximum {elo_max}"
+                )
+            settings.update({"UCI_LimitStrength": True, "UCI_Elo": self._uci_elo})
+        elif "UCI_LimitStrength" in options:
+            settings["UCI_LimitStrength"] = False
+
+        # Let python-chess validate the remaining spin-option ranges using
+        # the exact option definitions advertised by this engine.
+        options["Threads"].parse(self._threads)
+        options["Hash"].parse(self._hash_mb)
+        settings.update({"Threads": self._threads, "Hash": self._hash_mb})
+        engine.configure(settings)
 
     @staticmethod
     def _canonical_options(options: Mapping[str, Any]) -> dict[str, Any]:
@@ -169,8 +196,12 @@ class EnginePlayer(Player):
             if name.casefold() in by_casefold
         }
 
-    def _metadata(self, protocol: Any, info: Mapping[str, Any] | None) -> dict[str, object]:
-        engine_id = getattr(protocol, "id", {}) or {}
+    def _metadata(self, engine: Any, info: Mapping[str, Any] | None) -> dict[str, object]:
+        engine_id = getattr(engine, "id", None)
+        if engine_id is None:
+            protocol = getattr(engine, "protocol", None)
+            engine_id = getattr(protocol, "id", None)
+        engine_id = engine_id or {}
         metadata: dict[str, object] = {
             "engine_name": engine_id.get("name", self.name),
             "engine_author": engine_id.get("author", ""),
@@ -190,50 +221,18 @@ class EnginePlayer(Player):
         return metadata
 
     async def close(self) -> None:
-        """Shut down the process; safe to call repeatedly."""
-        async with self._lifecycle_lock:
-            transport, protocol = self._transport, self._protocol
-            # Detach first so a second close is a no-op even when quit fails.
-            self._transport = None
-            self._protocol = None
-            if protocol is None:
-                if transport is not None:
-                    transport.close()
-                return
+        """Shut the engine down; safe to call repeatedly and never blocks.
 
-            try:
-                await protocol.quit()
-            except asyncio.CancelledError:
-                if transport is not None:
-                    transport.close()
-                raise
-            except Exception:
-                if transport is not None:
-                    transport.close()
+        ``SimpleEngine.close()`` only asks the engine's own background loop to
+        close the transport (killing the process), so this is bounded even
+        when a search is stuck. A later ``get_move`` starts a fresh engine.
+        """
+        with self._state_lock:
+            self._generation += 1
+            engine, self._engine = self._engine, None
+        if engine is not None:
+            engine.close()
 
     async def force_close(self) -> None:
-        """Terminate the engine transport without waiting for ``play``.
-
-        ``get_move`` deliberately holds ``_lifecycle_lock`` around the UCI
-        request because the protocol is stateful.  A broken engine can ignore
-        cancellation while inside ``protocol.play()``, which means the normal
-        ``close`` method cannot acquire that lock.  Closing the transport is
-        the only bounded escape hatch in that situation; detach the handles
-        first so a later normal cleanup cannot wait on the same protocol.
-        """
-        transport = self._transport
-        self._transport = None
-        self._protocol = None
-        if transport is not None:
-            transport.close()
-
-    @staticmethod
-    async def _discard_engine(transport: Any, protocol: Any) -> None:
-        """Best-effort cleanup for an engine that failed during startup."""
-        try:
-            await protocol.quit()
-        except asyncio.CancelledError:
-            transport.close()
-            raise
-        except Exception:
-            transport.close()
+        """Bounded emergency cleanup; identical to :meth:`close`, which never waits."""
+        await self.close()

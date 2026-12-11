@@ -88,16 +88,16 @@ also installs frontend packages if they are missing. Press Ctrl+C in the
 launcher window to stop both servers; answer `Y` if Windows asks whether to
 terminate the batch job.
 
-The launcher runs the backend as a single Uvicorn process by default. This is
-required for async Stockfish subprocess support on Windows. For UI-only
-backend development, explicitly opt into reload before launching:
+The launcher runs the backend as a single Uvicorn process by default. For
+backend development, opt into auto-reload before launching:
 
 ```powershell
 $env:CHESSHARNESS_RELOAD = "1"
 .\start_chessharness.cmd
 ```
 
-Do not enable reload when playing Stockfish games on Windows.
+Stockfish works in both modes: engines run on their own background threads
+(see `chessharness/uci.py`), so they don't depend on the server's event loop.
 
 You can run the same development stack from a terminal on any platform:
 

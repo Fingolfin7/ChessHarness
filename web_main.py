@@ -3,7 +3,7 @@ Entry point for the ChessHarness web UI.
 
 Development (Vite hot-reload):
     uv run python scripts/dev.py    <- backend on :8000 + Vite on :5173
-    CHESSHARNESS_RELOAD=1           <- optional backend reload (not engine-safe on Windows)
+    CHESSHARNESS_RELOAD=1           <- optional backend auto-reload
 
 Production (serve built frontend):
     cd frontend && npm run build
@@ -30,9 +30,8 @@ if __name__ == "__main__":
         "chessharness.web.app:app",
         host="0.0.0.0",
         port=8000,
-        # Uvicorn's Windows reload worker uses a selector event loop, which
-        # cannot launch the async UCI subprocess used by python-chess.  Keep
-        # the subprocess-capable single process as the safe default; reload
-        # remains available for UI-only development via CHESSHARNESS_RELOAD=1.
+        # Reload is opt-in (CHESSHARNESS_RELOAD=1). Stockfish works either way:
+        # engines run on their own threads (chessharness/uci.py), so the
+        # selector loop of Uvicorn's Windows reload worker is fine.
         reload=_reload_enabled(),
     )

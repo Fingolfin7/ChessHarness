@@ -25,6 +25,7 @@ import chess.engine
 
 from chessharness.config import Config
 from chessharness.events import EvaluationEvent, GameEvent, GameStartEvent, MoveAppliedEvent
+from chessharness.uci import popen_uci_engine
 
 logger = logging.getLogger(__name__)
 
@@ -63,11 +64,9 @@ def terminal_evaluation(board: chess.Board, ply: int) -> EvaluationEvent | None:
 class PositionAnalyzer:
     """A lazily started, full-strength UCI engine used purely for evaluation.
 
-    The engine runs through python-chess's thread-backed ``SimpleEngine``
-    rather than an asyncio subprocess: cancelling an asyncio subprocess launch
-    can hang forever on Windows' Proactor loop, and analysis is cancelled
-    whenever a game is stopped. Blocking calls run in worker threads, so a
-    cancelled ``evaluate`` simply abandons the search.
+    The engine runs as a thread-backed ``SimpleEngine`` (see
+    :mod:`chessharness.uci` for why), and blocking calls run in worker
+    threads, so a cancelled ``evaluate`` simply abandons the search.
     """
 
     def __init__(
@@ -85,7 +84,7 @@ class PositionAnalyzer:
         self._time_limit = time_limit
         self._threads = threads
         self._hash_mb = hash_mb
-        self._engine_factory = engine_factory or chess.engine.SimpleEngine.popen_uci
+        self._engine_factory = engine_factory or popen_uci_engine
         self._engine: Any | None = None
         self._closed = False
         self._state_lock = threading.Lock()   # guards _engine/_closed across threads
