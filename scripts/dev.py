@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import time
@@ -13,6 +14,20 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 FRONTEND = ROOT / "frontend"
+PORTS = {"backend": 8000, "frontend (Vite)": 5173}
+
+
+def _port_in_use(port: int) -> bool:
+    try:
+        # "localhost" tries IPv4 and IPv6; Vite listens on ::1 only.
+        with socket.create_connection(("localhost", port), timeout=0.5):
+            return True
+    except OSError:
+        return False
+
+
+def _busy_ports() -> list[str]:
+    return [f"{name} port {port}" for name, port in PORTS.items() if _port_in_use(port)]
 
 
 def _npm_command() -> str:
@@ -58,6 +73,20 @@ def _stop(processes: list[tuple[str, subprocess.Popen]]) -> None:
 
 
 def main() -> int:
+    busy = _busy_ports()
+    if busy:
+        # Without this check the new backend dies on "address in use" while the
+        # browser silently keeps talking to the old servers (stale backend code).
+        print(
+            "[dev] ChessHarness already seems to be running: "
+            + ", ".join(busy)
+            + " in use.\n"
+            "[dev] Stop the other ChessHarness window (Ctrl+C) and start again, "
+            "so you get the current code.",
+            flush=True,
+        )
+        return 1
+
     npm = _npm_command()
     backend = _start("backend", [sys.executable, "web_main.py"], ROOT)
     frontend = _start("frontend", [npm, "run", "dev"], FRONTEND)
